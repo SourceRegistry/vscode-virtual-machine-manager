@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Client } from 'pve-client';
-import { connectionOptions, hasDisplay, macAddresses, noConsoleNote, ProxmoxConnection, proxmoxConsoles, serialDevice } from '../src/ProxmoxProvider';
+import { connectionOptions, hasDisplay, macAddresses, memoryMiB, noConsoleNote, ProxmoxConnection, proxmoxConsoles, serialDevice } from '../src/ProxmoxProvider';
 
 const cluster = { id: 'test', name: 'Test', providerId: 'proxmox', config: { endpoint: 'https://pve.test:8006', tokenId: 'user@pve!vscode' } };
 function fixture() {
@@ -51,6 +51,14 @@ describe('Proxmox console choice', () => {
 		expect(proxmoxConsoles(false, { vga: 'none', serial0: 'socket' })).toEqual(['serial']);
 		expect(proxmoxConsoles(false, { vga: 'serial0' })).toEqual([]);
 		expect(proxmoxConsoles(false, { vga: 'none', serial0: '/dev/ttyS0' })).toEqual([]);
+	});
+
+	it('reads memory as a number or a Proxmox VE 9 property string', () => {
+		expect(memoryMiB(2048)).toBe(2048);
+		expect(memoryMiB('4096')).toBe(4096);
+		expect(memoryMiB('current=8192')).toBe(8192);
+		expect(memoryMiB(undefined)).toBeUndefined();
+		expect(memoryMiB('junk')).toBeUndefined();
 	});
 
 	it('reads the display type from vga', () => {

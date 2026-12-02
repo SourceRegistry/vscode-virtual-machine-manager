@@ -1,25 +1,22 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import type { Client, DisplaySession, TerminalSession } from 'pve-client';
+import { TERMINAL_SIGN_IN_REFUSED, type Client, type DisplaySession, type TerminalSession } from 'pve-client';
 import { consoleStream } from '../src/console';
-import { ProxmoxConnection } from '../src/ProxmoxProvider';
-import { tokenTerminal } from '../src/terminal';
-vi.mock('../src/terminal', () => ({ tokenTerminal: vi.fn() }));
+import { ProxmoxConnection, TOKEN_TERMINAL_REFUSED } from '../src/ProxmoxProvider';
 
 class Session extends EventEmitter {
 	write = vi.fn((_data: string | Buffer) => true);
 	close = vi.fn(() => this.emit('close'));
 }
 
-function fixture(serial = 'socket') {
+function fixture(config: Record<string, unknown> = { serial0: 'socket' }, token = true) {
 	const session = new Session();
-	const open = vi.fn(async () => { setTimeout(() => session.emit('ready'), 0); return session; });
+	const open = vi.fn(async (_options?: object) => { setTimeout(() => session.emit('ready'), 0); return session; });
 	const display = { open, ticket: { ticket: 'ephemeral-ticket' } };
-	const consoleClient = { helpers: { display: vi.fn(() => display), terminal: vi.fn(() => ({ open })) } };
-	vi.mocked(tokenTerminal).mockReturnValue(Object.assign(session, { start: async () => { setTimeout(() => session.emit('ready'), 0); } }) as unknown as TerminalSession);
-	const client = { ...consoleClient, api: { nodes: { get: () => ({ qemu: { vmid: () => ({ config: { get: async () => ({ serial0: serial }) } }) } }) } }, events: { stopListening() {} } } as unknown as Client;
+	const helpers = { display: vi.fn((_id: number, _options?: object) => display), terminal: vi.fn((_id: number, _options?: object) => ({ open })) };
+	const client = { helpers, tokenAuthorizationHeader: () => token ? 'PVEAPIToken=user@pve!vscode=secret' : undefined, api: { nodes: { get: () => ({ qemu: { vmid: () => ({ config: { get: async () => config } }) } }) } }, events: { stopListening() {} } } as unknown as Client;
 	const connection = new ProxmoxConnection(client, 'https://pve.test:8006', async () => {}, () => {}, true);
-	return { connection, session, open };
+	return { connection, session, open, helpers };
 }
 
 describe('Proxmox console transport', () => {
@@ -44,8 +41,9 @@ describe('Proxmox console transport', () => {
 		console.dispose();
 	});
 	it('provides the VNC ticket and honors certificate verification', async () => {
-		const { connection, open } = fixture();
+		const { connection, open, helpers } = fixture();
 		const console = await connection.openConsole('pve', '100', 'vnc');
+		expect(helpers.display).toHaveBeenCalledWith(100, { location: { node: 'pve', type: 'qemu' } });
 		expect(console.credentials).toEqual({ password: 'ephemeral-ticket' });
 		expect(open).toHaveBeenCalledWith({ rejectUnauthorized: true });
 		console.dispose();
@@ -53,13 +51,27 @@ describe('Proxmox console transport', () => {
 		expect(open).toHaveBeenCalledTimes(2);
 		connection.dispose();
 	});
-	it('opens a serial terminal and rejects missing serial sockets', async () => {
-		const { connection } = fixture();
+	it('opens the serial terminal on the port vga names, and rejects missing serial sockets', async () => {
+		const { connection, helpers, open } = fixture({ vga: 'serial1', serial0: 'socket', serial1: 'socket' });
 		const console = await connection.openConsole('pve', '100', 'serial');
 		expect(console.credentials).toBeUndefined();
+		expect(helpers.terminal).toHaveBeenCalledWith(100, { location: { node: 'pve', type: 'qemu' }, serial: 'serial1' });
+		expect(open).toHaveBeenCalledWith({ rejectUnauthorized: true, reconnect: false });
 		connection.dispose();
-		const missing = fixture('');
+		const missing = fixture({ serial0: '' });
 		await expect(missing.connection.openConsole('pve', '100', 'serial')).rejects.toThrow('serial socket');
+	});
+	it('explains a terminal sign-in termproxy refuses: the version for a token, permission for a session', async () => {
+		for (const token of [true, false]) {
+			const { connection, session, open } = fixture(undefined, token);
+			open.mockImplementationOnce(async () => {
+				setTimeout(() => { session.emit('error', new Error(TERMINAL_SIGN_IN_REFUSED)); session.emit('close'); }, 0);
+				return session;
+			});
+			const opened = connection.openConsole('pve', '100', 'serial');
+			await expect(opened).rejects.toMatchObject({ code: 'permission', message: token ? TOKEN_TERMINAL_REFUSED : expect.stringContaining('VM.Console permission') });
+			connection.dispose();
+		}
 	});
 	it('reports handshake failures and releases failed sessions', async () => {
 		const { connection, session, open } = fixture();

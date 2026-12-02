@@ -1,9 +1,8 @@
 import { Agent } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client, type PveSession } from 'pve-client';
+import { Client, TERMINAL_SIGN_IN_REFUSED, type PveSession } from 'pve-client';
 import { consoleStream } from './console';
 import { proxmoxFetch } from './transport';
-import { tokenTerminal } from './terminal';
 import { agentAddresses, allAddresses, containerAddresses, diskDevices, hostDevices, mergeAddresses, nicDevices } from './inventory';
 import { OPENID_TIMEOUT_MS, openIdLogin, qualifiedUser, type SessionStore, type SessionUi } from './session';
 
@@ -45,6 +44,12 @@ export function serialDevice(config: object): typeof SERIAL_PORTS[number] | unde
  * check the ticket as a password, which a token never passes.
  */
 export const TOKEN_TERMINAL_REFUSED = 'Proxmox refused the terminal for this API token. Check its VM.Console permission (with privilege separation, on the token too). Terminals with an API token need qemu-server 9.1.7 / pve-container 6.1.3 or newer on the node; on older Proxmox VE, sign in with a user name and password instead.';
+
+/** A VM's `memory` is a property string since Proxmox VE 9 (`[current=]<MiB>`), a container's a number. */
+export function memoryMiB(memory: unknown): number | undefined {
+	const value = Number(String(memory ?? '').split(',')[0]!.replace(/^current=/, ''));
+	return memory === undefined || memory === null || memory === '' || !Number.isFinite(value) ? undefined : value;
+}
 
 /** Why a VM offers no console at all, for the dashboard. Undefined when it has one (or for a container). */
 export function noConsoleNote(container: boolean, config: object | undefined): string | undefined {
@@ -305,14 +310,14 @@ export class ProxmoxConnection implements ClusterConnection {
 	async getVmConfig(node: string, id: string) {
 		const container = this.isContainer(node, id);
 		const config = container ? await this.container(node, id).config.get() : await this.vm(node, id).config.get();
-		return { schema, values: { name: ('hostname' in config ? config.hostname : 'name' in config ? config.name : '') ?? '', cores: config.cores ?? 1, memory: config.memory ?? 512, description: config.description ?? '', onboot: Boolean(config.onboot) } };
+		return { schema, values: { name: ('hostname' in config ? config.hostname : 'name' in config ? config.name : '') ?? '', cores: config.cores ?? 1, memory: memoryMiB(config.memory) ?? 512, description: config.description ?? '', onboot: Boolean(config.onboot) } };
 	}
 	async updateVm(node: string, id: string, values: FieldValues): Promise<void> {
 		const settings = this.settings(values);
 		if (this.isContainer(node, id)) {
 			const { name, ...rest } = settings;
 			await this.container(node, id).config.update({ $body: { ...rest, hostname: name } });
-		} else await this.vm(node, id).config.update({ $body: settings });
+		} else await this.vm(node, id).config.update({ $body: { ...settings, memory: String(settings.memory) } });
 	}
 	async deleteVm(node: string, id: string, options: DeleteOptions): Promise<void> {
 		if (!options.deleteDisks) throw new ProviderError('Proxmox VM deletion also removes its owned disks. Select delete disks to continue.', 'unsupported');
@@ -416,9 +421,12 @@ export class ProxmoxConnection implements ClusterConnection {
 		try {
 			const client = this.client;
 			this.abort.signal.throwIfAborted();
-			const display = kind === 'vnc' ? client.helpers.display(Number(id)) : undefined;
-			const terminal = kind === 'serial' ? tokenTerminal(client, node, Number(id), this.verifyTls, container ? 'lxc' : 'qemu', serial) : undefined;
-			const session = terminal ?? await display!.open({ rejectUnauthorized: this.verifyTls });
+			// The node and type are known here: the helpers then skip their /cluster/resources lookup.
+			const location = { node, type: container ? 'lxc' as const : 'qemu' as const };
+			const display = kind === 'vnc' ? client.helpers.display(Number(id), { location }) : undefined;
+			const session = kind === 'serial'
+				? await client.helpers.terminal(Number(id), { location, ...(serial ? { serial } : {}) }).open({ rejectUnauthorized: this.verifyTls, reconnect: false })
+				: await display!.open({ rejectUnauthorized: this.verifyTls });
 			const console = consoleStream(session, kind === 'serial');
 			this.consoles.add(console);
 			console.stream.once('close', () => this.consoles.delete(console));
@@ -427,10 +435,11 @@ export class ProxmoxConnection implements ClusterConnection {
 				const timer = setTimeout(() => { console.dispose(); reject(new ProviderError('Proxmox console connection timed out.', 'timeout')); }, 30_000);
 				const finish = (error?: Error) => { clearTimeout(timer); session.removeListener('ready', ready); session.removeListener('error', failed); session.removeListener('close', closed); error ? reject(error) : resolve(); };
 				const ready = () => finish();
-				const failed = (error: Error) => { finish(error); console.dispose(); };
-				const closed = () => finish(new ProviderError(terminal && client.tokenAuthorizationHeader() ? TOKEN_TERMINAL_REFUSED : 'Proxmox closed the console connection. Check VM.Console permission and guest console configuration.', 'permission'));
+				const closedMessage = kind === 'serial' && client.tokenAuthorizationHeader() ? TOKEN_TERMINAL_REFUSED : 'Proxmox closed the console connection. Check VM.Console permission and guest console configuration.';
+				// termproxy refusing the sign-in arrives as this error, just before the close.
+				const failed = (error: Error) => { finish(error.message === TERMINAL_SIGN_IN_REFUSED ? new ProviderError(closedMessage, 'permission') : error); console.dispose(); };
+				const closed = () => finish(new ProviderError(closedMessage, 'permission'));
 				session.once('ready', ready); session.once('error', failed); session.once('close', closed);
-				if (terminal) void terminal.start().catch(failed);
 			});
 			return console;
 		} catch (error) {

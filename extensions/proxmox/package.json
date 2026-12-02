@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@vmm/sdk": "*",
-    "pve-client": "^1.6.0",
+    "pve-client": "^1.8.0",
     "ws": "^8.22.1"
   }
 }
