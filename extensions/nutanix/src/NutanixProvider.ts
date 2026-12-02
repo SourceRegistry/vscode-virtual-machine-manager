@@ -8,7 +8,7 @@ import {
 import { NutanixClient, nutanixFetch, taskOf, type Credentials, type Reference } from './client';
 import { openVncConsole, vncProxyUrl } from './console';
 import {
-	diskDevices, groupValue, hostDevices, isPrismCentral, nicDevices, nodeInfo, vmCluster, vmInfo, vmRecoveryPoints,
+	diskDevices, groupValue, hostDevices, isPrismCentral, nicDevices, nodeInfo, vmCluster, vmConsoleNote, vmConsoles, vmInfo, vmRecoveryPoints, vmResources,
 	type ClusterEntity, type HostEntity, type RecoveryPointEntity, type VmDisk, type VmEntity
 } from './inventory';
 
@@ -233,6 +233,7 @@ export class NutanixConnection implements ClusterConnection {
 	private getVm(id: string): Promise<VmEntity> { return this.client.request<VmEntity>('GET', this.path(id)); }
 	async listNodes(): Promise<NodeInfo[]> {
 		const [clusters, hosts] = await Promise.all([this.client.listAll<ClusterEntity>('/clusters/list', 'cluster'), this.hosts()]);
+		this.central = Promise.resolve(clusters.some(isPrismCentral));
 		return clusters.filter((c) => !isPrismCentral(c)).map((c) => nodeInfo(c, hosts));
 	}
 	async listVms(node: string): Promise<VmInfo[]> {
@@ -389,11 +390,34 @@ export class NutanixConnection implements ClusterConnection {
 		if (!vm) throw new ProviderError(`The clone "${name}" was created but could not be read. Refresh the cluster.`);
 		return vmInfo(vm);
 	}
+	private central?: Promise<boolean>;
+	/**
+	 * Whether this is Prism Central (it lists itself among the clusters), so the console proxy has to be told
+	 * the VM's cluster. Prism Element serves its own VMs. Unknown (the list failed): assume Central, as before.
+	 */
+	private viaCentral(): Promise<boolean> {
+		this.central ??= this.client.listAll<ClusterEntity>('/clusters/list', 'cluster')
+			.then((clusters) => clusters.some(isPrismCentral))
+			.catch(() => { this.central = undefined; return true; });
+		return this.central;
+	}
 	async openConsole(_node: string, id: string, kind: ConsoleKind): Promise<ConsoleStream> {
 		if (kind !== 'vnc') throw new ProviderError('Nutanix VMs offer their display console only.', 'unsupported');
 		const vm = await this.getVm(id);
-		if (vm.status?.resources?.vga_console_enabled === false) throw new ProviderError('The VGA console is turned off for this VM.', 'unsupported');
-		const console = await openVncConsole(vncProxyUrl(this.client.baseUrl, id, vmCluster(vm)), this.client.authHeaders(), this.verifyTls);
+		const resources = vmResources(vm);
+		if (!vmConsoles(resources).length) throw new ProviderError(vmConsoleNote(resources)!, 'unsupported');
+		const cluster = (await this.viaCentral()) ? vmCluster(vm) : undefined;
+		const hypervisor = resources?.hypervisor_type;
+		let console: ConsoleStream;
+		try {
+			console = await openVncConsole(vncProxyUrl(this.client.baseUrl, id, cluster), this.client.authHeaders(), this.verifyTls);
+		} catch (error) {
+			// Prism's console proxy is known to serve AHV VMs; say so when another hypervisor runs this one.
+			if (error instanceof ProviderError && error.code !== 'permission' && hypervisor && !/^AHV$/i.test(hypervisor)) {
+				throw new ProviderError(`${error.message} This VM runs on ${hypervisor}; Prism's console proxy is only known to serve AHV VMs.`, error.code);
+			}
+			throw error;
+		}
 		this.consoles.add(console);
 		console.stream.once('close', () => this.consoles.delete(console));
 		return console;
