@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.12.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-qemu-v0.11.2...vm-manager-qemu-v0.12.0) (2026-12-02)
+
+
+### Features
+
+* ask a running QEMU where its display is instead of guessing from its command line ([78a03ce](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/78a03ce6a9b220e6e6701ed3eeefcee8c26a14ab))
+
 ## [0.11.2](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-qemu-v0.11.1...vm-manager-qemu-v0.11.2) (2026-11-13)
 
 
