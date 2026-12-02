@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-proxmox-v0.11.0...vm-manager-proxmox-v0.11.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **proxmox:** serial terminal next to the display, on the port vga names, from the running config ([ff9e96a](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/ff9e96ad94748ca2f54c5c38557df4f9b64fcc22))
+
 # [0.11.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-proxmox-v0.10.0...vm-manager-proxmox-v0.11.0) (2026-12-02)
 
 
