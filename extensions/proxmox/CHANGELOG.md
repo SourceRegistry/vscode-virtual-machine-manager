@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.11.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-proxmox-v0.10.0...vm-manager-proxmox-v0.11.0) (2026-12-02)
+
+
+### Features
+
+* say why a display cannot be opened (SPICE, SASL, TLS) ([da1c095](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/da1c095fd0f08adcfa18cefb977c23214b9b4b60))
+
 # [0.10.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-proxmox-v0.9.0...vm-manager-proxmox-v0.10.0) (2026-11-13)
 
 
