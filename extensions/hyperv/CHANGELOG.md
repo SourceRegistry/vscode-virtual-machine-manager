@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.12.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-hyperv-v0.11.0...vm-manager-hyperv-v0.12.0) (2026-12-02)
+
+
+### Features
+
+* Hyper-V console picks basic or enhanced per machine, like vmconnect ([61280b4](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/61280b4797e36a3e7994b6cdf9daddb86e310a05))
+
 # [0.11.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-hyperv-v0.10.1...vm-manager-hyperv-v0.11.0) (2026-12-02)
 
 
