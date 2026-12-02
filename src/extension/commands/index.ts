@@ -77,6 +77,13 @@ function plural(count: number): string {
 	return `${count} virtual machine${count === 1 ? '' : 's'}`;
 }
 
+/** Why a command that needs a node found none to offer. */
+const NO_CAPABLE_NODE: Record<'create' | 'adopt' | 'importFolder', string> = {
+	create: 'No connected node supports creating virtual machines.',
+	adopt: 'None of your connected hypervisors can attach to running virtual machines. Attaching works on QEMU connections.',
+	importFolder: 'None of your connected hypervisors can import virtual machines from a folder.'
+};
+
 function asClusterId(arg: Arg): string | undefined {
 	const a = asRecord(arg);
 	return a && typeof a.clusterId === 'string' ? a.clusterId : undefined;
@@ -190,7 +197,7 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
 			.filter((c) => c.connection?.capabilities[capability] && (!clusterFilter || c.cluster.id === clusterFilter))
 			.flatMap((c) => c.nodes.filter((n) => n.status === 'online').map((n) => ({ cluster: c, node: n })));
 		if (!nodes.length) {
-			void vscode.window.showInformationMessage(capability === 'create' ? 'No connected node supports creating virtual machines.' : 'No connected node supports this.');
+			void vscode.window.showInformationMessage(NO_CAPABLE_NODE[capability]);
 			return undefined;
 		}
 		if (nodes.length === 1) return { clusterId: nodes[0].cluster.cluster.id, nodeId: nodes[0].node.id };
@@ -849,6 +856,7 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
 
 	const OPEN_DISPLAY = 'Open Display';
 	const OPEN_SERIAL = 'Open Serial Console';
+	const SCAN_AGAIN = 'Scan Again';
 
 	async function attachRunningVm(arg: Arg): Promise<void> {
 		const nodeRef = await resolveNode(arg, 'adopt');
@@ -856,12 +864,20 @@ export function registerCommands(deps: CommandDeps): vscode.Disposable[] {
 		try {
 			const clusterName = manager.clusters().find((c) => c.cluster.id === nodeRef.clusterId)?.cluster.name ?? 'the cluster';
 			const connection = await withDelayedProgress(`Connecting to ${clusterName}…`, () => manager.connect(nodeRef.clusterId));
-			if (!connection.scanExternalVms || !connection.adoptExternalVm) return;
+			if (!connection.scanExternalVms || !connection.adoptExternalVm) {
+				void vscode.window.showInformationMessage(`${clusterName} cannot attach to running virtual machines.`);
+				return;
+			}
 			const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Looking for running virtual machines on ${clusterName}…` }, () =>
 				connection.scanExternalVms!(nodeRef.nodeId)
 			);
 			if (!found.length) {
-				void vscode.window.showInformationMessage('No running virtual machines were found that VM Manager does not already know.');
+				// A button keeps the notification up until it is read, and saves a trip back after starting a machine.
+				const choice = await vscode.window.showInformationMessage(
+					`No virtual machines to attach to on ${clusterName}: none is running there that VM Manager does not already list.`,
+					SCAN_AGAIN
+				);
+				if (choice === SCAN_AGAIN) await attachRunningVm(nodeRef);
 				return;
 			}
 			const picked = await vscode.window.showQuickPick(
