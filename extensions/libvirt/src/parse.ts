@@ -115,7 +115,18 @@ export function parseVncDisplay(output: string): { host: string; port: number } 
 // ---------------------------------------------------------------------------------------------
 
 export interface DomainSerial { kind: 'pty' | 'unix' | 'tcp'; path?: string; host?: string; port?: number }
-export interface DomainGraphics { type: 'vnc' | 'spice' | 'other'; port?: number; autoport: boolean; listen?: string; socket?: string; /** Only in `dumpxml --security-info`. */ passwd?: string }
+export interface DomainGraphics {
+	/** `vnc`, `spice`, `sdl`, `rdp`, `dbus`, `egl-headless`… as libvirt names it. */
+	type: string;
+	port?: number;
+	autoport: boolean;
+	listen?: string;
+	socket?: string;
+	/** `<listen type='none'/>`: QEMU opens no listener; only libvirt clients that pass a descriptor reach it. */
+	noListener?: boolean;
+	/** Only in `dumpxml --security-info`. */
+	passwd?: string;
+}
 export interface DomainDisk { target: string; device: 'disk' | 'cdrom'; bus?: string; format?: string; path?: string; readOnly: boolean }
 export interface DomainNic { mac?: string; model?: string; network?: string; type?: string }
 export interface DomainInfo {
@@ -158,7 +169,17 @@ export function parseDomain(xml: string): DomainInfo {
 	});
 	const graphics = children(devices, 'graphics').map((g): DomainGraphics => {
 		const listen = children(g, 'listen')[0];
-		return { type: g.attrs.type === 'vnc' || g.attrs.type === 'spice' ? g.attrs.type : 'other', ...(g.attrs.port && g.attrs.port !== '-1' ? { port: Number(g.attrs.port) } : {}), autoport: g.attrs.autoport === 'yes' || g.attrs.port === '-1', listen: g.attrs.listen ?? listen?.attrs.address, socket: g.attrs.socket ?? listen?.attrs.socket, ...(g.attrs.passwd ? { passwd: g.attrs.passwd } : {}) };
+		const socket = g.attrs.socket ?? listen?.attrs.socket;
+		const port = g.attrs.port && g.attrs.port !== '-1' && g.attrs.port !== '0' ? Number(g.attrs.port) : undefined;
+		return {
+			type: g.attrs.type ?? 'unknown',
+			...(port ? { port } : {}),
+			autoport: g.attrs.autoport === 'yes' || g.attrs.port === '-1',
+			listen: g.attrs.listen ?? listen?.attrs.address,
+			socket,
+			...(listen?.attrs.type === 'none' && !socket && !port ? { noListener: true } : {}),
+			...(g.attrs.passwd ? { passwd: g.attrs.passwd } : {})
+		};
 	});
 	let serial: DomainSerial | undefined;
 	for (const s of children(devices, 'serial')) {
@@ -179,6 +200,21 @@ export function parseDomain(xml: string): DomainInfo {
 		virtType: domain.attrs.type,
 		disks, nics, graphics, serial, agent
 	};
+}
+
+/**
+ * The VNC display VM Manager can open, or why there is none it can: the reason is shown in place of
+ * the Display button. A domain without any `<graphics>` is headless and needs no reason.
+ */
+export function displayOf(graphics: readonly DomainGraphics[]): { vnc?: DomainGraphics; note?: string } {
+	const vnc = graphics.find((g) => g.type === 'vnc' && !g.noListener);
+	if (vnc) return { vnc };
+	if (graphics.some((g) => g.type === 'vnc')) {
+		return { note: "Its VNC display has no listener (<listen type='none'/>). Give it a listen address or a socket to open it here." };
+	}
+	if (graphics.some((g) => g.type === 'spice')) return { note: 'Its display uses SPICE, which VM Manager cannot show. Add a VNC display to open it here.' };
+	const shown = graphics.find((g) => g.type !== 'egl-headless') ?? graphics[0];
+	return shown ? { note: `Its display (${shown.type}) is not one VM Manager can show. Add a VNC display to open it here.` } : {};
 }
 
 /**

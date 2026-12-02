@@ -18,7 +18,7 @@ import { activeForwards, checkHmp, forwardsMetadata, hostfwdKey, hostfwdRule, ME
 import { nextTarget, parseBlkinfo, sniffFormat, volumeExtension, withDisk } from './disks';
 import { buildDomainXml, DISK_BUSES, NAME, parseDomainCapabilities, type DiskBus } from './definition';
 import {
-	blockStats, guestMemoryUsedMB, netStats, parseDomain, parseDomifaddr, parseDomstats, parseNodeinfo, parseSnapshot, parseVersion, parseVncDisplay, stateOf, toDiskDevices, toNicDevices, UUID,
+	blockStats, guestMemoryUsedMB, netStats, parseDomain, parseDomifaddr, parseDomstats, parseNodeinfo, parseSnapshot, parseVersion, parseVncDisplay, displayOf, stateOf, toDiskDevices, toNicDevices, UUID,
 	type DomainInfo
 } from './parse';
 import { sampleProcesses, type QemuProcess } from './process';
@@ -253,6 +253,7 @@ export class LibvirtConnection implements ClusterConnection {
 			this.byId.set(domain.uuid, name);
 			const running = state === 'running' || state === 'paused';
 			const ips = state === 'running' ? [...(await this.guestAddresses(domain)).values()].flat() : [];
+			const displayNote = displayOf(domain.graphics).note;
 			return {
 				id: domain.uuid, name, state,
 				cpus: domain.vcpus, memoryMB: domain.memoryMB,
@@ -261,6 +262,7 @@ export class LibvirtConnection implements ClusterConnection {
 				...(domain.nics.some((n) => n.mac) ? { macAddresses: domain.nics.flatMap((n) => (n.mac ? [n.mac] : [])) } : {}),
 				...(domain.arch ? { os: domain.arch } : {}),
 				consoles: this.consolesOf(domain),
+				...(displayNote ? { displayNote } : {}),
 				mediaInserted: domain.disks.some((d) => d.device === 'cdrom' && !!d.path),
 				...(domain.virtType === 'qemu' ? { emulated: true } : {})
 			} satisfies VmInfo;
@@ -271,7 +273,7 @@ export class LibvirtConnection implements ClusterConnection {
 
 	private consolesOf(domain: DomainInfo): ConsoleKind[] {
 		const consoles: ConsoleKind[] = [];
-		if (domain.graphics.some((g) => g.type === 'vnc')) consoles.push('vnc');
+		if (displayOf(domain.graphics).vnc) consoles.push('vnc');
 		if (domain.serial && (this.local || domain.serial.kind === 'tcp')) consoles.push('serial');
 		return consoles;
 	}
@@ -287,6 +289,19 @@ export class LibvirtConnection implements ClusterConnection {
 
 	private async freshDomain(vmId: string, securityInfo = false): Promise<DomainInfo> {
 		return parseDomain(await this.virsh.exec(['dumpxml', ...(securityInfo ? ['--security-info'] : []), assertId(vmId)]));
+	}
+
+	/**
+	 * The live definition with the VNC password, when libvirt hands it out: `--security-info` is refused on
+	 * read-only connections and by access rules. Without it the viewer asks for the password itself.
+	 */
+	private async displayDomain(vmId: string): Promise<DomainInfo> {
+		try {
+			return await this.freshDomain(vmId, true);
+		} catch (error) {
+			this.log.info(`Could not read the display password of ${vmId} (${(error as Error).message}); the viewer asks for it if the display has one.`);
+			return this.freshDomain(vmId);
+		}
 	}
 
 	/** Addresses by MAC, from the DHCP leases or the guest agent. Cached: it costs a process per domain. */
@@ -937,11 +952,11 @@ export class LibvirtConnection implements ClusterConnection {
 		const id = assertId(vmId);
 		const state = (await this.virsh.exec(['domstate', id])).trim();
 		if (state !== 'running' && state !== 'paused') throw new ProviderError('The domain is not running.', 'unavailable');
-		const domain = await this.freshDomain(id, kind === 'vnc');
+		const domain = kind === 'vnc' ? await this.displayDomain(id) : await this.freshDomain(id);
 		if (kind === 'vnc') {
-			const graphics = domain.graphics.find((g) => g.type === 'vnc');
-			if (!graphics) throw new ProviderError(domain.graphics.some((g) => g.type === 'spice') ? 'This domain uses SPICE, which VM Manager cannot show. Add a VNC display to it.' : 'This domain has no VNC display.', 'unavailable');
-			if (graphics.socket && !this.ssh) return { ...(await openEndpoint({ path: graphics.socket }, undefined, 'display')), ...(graphics.passwd ? { credentials: { password: graphics.passwd } } : {}) };
+			const { vnc: graphics, note } = displayOf(domain.graphics);
+			if (!graphics) throw new ProviderError(note ?? 'This domain has no display.', 'unavailable');
+			if (graphics.socket) return { ...(await openEndpoint({ path: graphics.socket }, this.ssh, 'display')), ...(graphics.passwd ? { credentials: { password: graphics.passwd } } : {}) };
 			let port = graphics.port;
 			let host = graphics.listen;
 			if (!port) {

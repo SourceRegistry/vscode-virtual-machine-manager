@@ -20,6 +20,7 @@ const enabled = process.env.VMM_E2E_LIBVIRT === '1' && !!virsh && process.platfo
 const image = process.env.VMM_E2E_GUEST_IMAGE;
 const NAME = `vmm-e2e-${process.pid}`;
 const SNAP = `${NAME}-snap`;
+const DISPLAY = `${NAME}-display`;
 const log = { info() {}, warn() {}, error() {}, debug() {} };
 const context = { log, storagePath: tmpdir() } as unknown as ProviderContext;
 const cluster: ClusterConfig = { id: 'e2e', name: 'e2e', providerId: 'libvirt', config: { connection: 'session', shutdownTimeout: 5 } };
@@ -57,7 +58,7 @@ describe.skipIf(!enabled)('libvirt provider against real libvirt', () => {
 
 	afterAll(() => {
 		connection?.dispose();
-		for (const name of [NAME, SNAP]) {
+		for (const name of [NAME, SNAP, DISPLAY]) {
 			try { v('destroy', name); } catch { /* not running */ }
 			try { v('undefine', name, '--nvram', '--managed-save', '--snapshots-metadata'); } catch { /* gone */ }
 		}
@@ -105,6 +106,28 @@ describe.skipIf(!enabled)('libvirt provider against real libvirt', () => {
 		const serial = await connection.openConsole('host', id, 'serial');
 		serial.dispose();
 	}, 30_000);
+
+	it('opens a VNC display on a unix socket libvirt picked', async () => {
+		// (SPICE-only domains are covered by the unit tests: Homebrew's QEMU has no SPICE, and libvirt refuses to define one.)
+		writeFileSync(join(dir, 'display.xml'), `<domain type='hvf'><name>${DISPLAY}</name><memory unit='MiB'>256</memory><vcpu>1</vcpu>
+<os firmware='efi'><type arch='aarch64' machine='virt'>hvm</type></os><features><gic version='3'/></features><cpu mode='host-passthrough'/>
+<devices><graphics type='vnc'><listen type='socket'/></graphics><video><model type='virtio'/></video></devices></domain>`);
+		v('define', join(dir, 'display.xml'));
+		const vm = (await connection.listVms('host')).find((x) => x.name === DISPLAY)!;
+		expect(vm.consoles).toContain('vnc');
+		await connection.power('host', vm.id, 'start');
+		await until(async () => (await connection.listVms('host')).find((x) => x.id === vm.id)?.state === 'running', 'running');
+		const display = await connection.openConsole('host', vm.id, 'vnc');
+		const banner = await new Promise<string>((resolve, reject) => {
+			display.stream.once('data', (chunk: Buffer) => resolve(chunk.toString('latin1', 0, 12)));
+			display.stream.once('error', reject);
+			setTimeout(() => reject(new Error('no VNC banner')), 5000);
+		});
+		expect(banner).toMatch(/^RFB 00\d\.00\d/);
+		display.dispose();
+		await connection.power('host', vm.id, 'stop');
+		await until(async () => (await connection.listVms('host')).find((x) => x.id === vm.id)?.state === 'stopped', 'stopped');
+	}, 60_000);
 
 	it('inserts and ejects media on the running domain', async () => {
 		const iso = join(dir, 'empty.iso');

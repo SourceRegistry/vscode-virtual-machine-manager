@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -327,6 +328,51 @@ describe('LibvirtProvider', () => {
 			expect(without.calls.filter((c) => c[0] === 'dommemstat')).toEqual([['dommemstat', UUID, '--period', '5', '--live']]);
 		});
 	});
+	describe('display', () => {
+		const GRAPHICS = /<graphics[\s\S]*?<\/graphics>/;
+		/** A VNC server stand-in: greets, then holds the connection. */
+		const vncServer = async () => {
+			const server = createServer((socket) => socket.on('error', () => undefined).write('RFB 003.008\n')).listen(0, '127.0.0.1');
+			await new Promise((resolve) => server.once('listening', resolve));
+			return { server, port: (server.address() as AddressInfo).port };
+		};
+
+		it('offers no display for a SPICE-only domain, and says why', async () => {
+			const { connection } = await connect({ dumpxml: XML.replace(GRAPHICS, "<graphics type='spice' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics>") });
+			const [vm] = await connection.listVms('host');
+			expect(vm!.consoles).not.toContain('vnc');
+			expect(vm!.displayNote).toMatch(/SPICE/);
+			const plain = (await (await connect()).connection.listVms('host'))[0]!;
+			expect(plain.consoles).toContain('vnc');
+			expect(plain.displayNote).toBeUndefined();
+		});
+
+		it('passes the VNC password on, and opens the display without it when libvirt keeps it back', async () => {
+			const { server, port } = await vncServer();
+			try {
+				const xml = XML.replace("port='5900'", `port='${port}' passwd='s3cret'`);
+				const withPassword = await connect({ domstate: 'running\n', dumpxml: xml });
+				const opened = await withPassword.connection.openConsole('host', UUID, 'vnc');
+				expect(opened.credentials).toEqual({ password: 's3cret' });
+				opened.dispose();
+				expect(withPassword.calls).toContainEqual(['dumpxml', '--security-info', UUID]);
+
+				const denied = await connect({
+					domstate: 'running\n',
+					[`dumpxml --security-info ${UUID}`]: new Error('error: operation forbidden: read only access prevents virDomainGetXMLDesc'),
+					dumpxml: XML.replace("port='5900'", `port='${port}'`)
+				});
+				const fallback = await denied.connection.openConsole('host', UUID, 'vnc');
+				// No password from here: the viewer asks for one if the display wants it.
+				expect(fallback.credentials).toBeUndefined();
+				fallback.dispose();
+				expect(denied.calls).toContainEqual(['dumpxml', UUID]);
+			} finally {
+				server.close();
+			}
+		});
+	});
+
 	it('says so when the display port refuses the connection', async () => {
 		const { connection } = await connect({ domstate: 'running\n', dumpxml: XML.replace("port='5900'", "port='1'") });
 		await expect(connection.openConsole('host', UUID, 'vnc')).rejects.toMatchObject({ code: 'unavailable' });

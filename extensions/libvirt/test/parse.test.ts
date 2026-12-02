@@ -1,8 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { blockStats, memoryMB, netStats, parseDomain, parseDomifaddr, parseDomstats, parseNodeinfo, parseSnapshot, parseVersion, parseVncDisplay, stateOf, toDiskDevices, toNicDevices } from '../src/parse';
+import { blockStats, displayOf, memoryMB, netStats, parseDomain, parseDomifaddr, parseDomstats, parseNodeinfo, parseSnapshot, parseVersion, parseVncDisplay, stateOf, toDiskDevices, toNicDevices } from '../src/parse';
 import { parseXml } from '../src/xml';
 import { parseEtime, parseProcesses } from '../src/process';
+import { socketCommand } from '../src/consoles';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 
@@ -119,5 +124,47 @@ describe('qemu processes', () => {
 		expect(found.get('lvprobe')).toEqual({ pid: 60416, cpuPercent: 54.1, rssMB: 483, uptimeSeconds: 83 });
 		expect(found.get('plain')?.pid).toBe(100);
 		expect(found.size).toBe(2);
+	});
+});
+
+describe('display', () => {
+	const graphics = (xml: string) => parseDomain(`<domain><name>x</name><uuid>u</uuid><devices>${xml}</devices></domain>`).graphics;
+
+	it('offers a VNC display that listens on an address, a network or a socket', () => {
+		expect(displayOf(graphics(`<graphics type='vnc' port='-1' autoport='yes'><listen type='network' network='default' address='192.168.122.1'/></graphics>`)).vnc).toMatchObject({ autoport: true, listen: '192.168.122.1' });
+		expect(displayOf(graphics(`<graphics type='vnc'><listen type='socket' socket='/run/vnc.sock'/></graphics>`)).vnc).toMatchObject({ socket: '/run/vnc.sock' });
+		// SPICE next to VNC: VNC is the one shown.
+		expect(displayOf(graphics(`<graphics type='spice' autoport='yes'/><graphics type='vnc' port='5901'/>`))).toEqual({ vnc: expect.objectContaining({ port: 5901 }) });
+	});
+
+	it('says why there is no display it can open', () => {
+		const none = graphics(`<graphics type='vnc'><listen type='none'/></graphics>`);
+		expect(none[0]).toMatchObject({ type: 'vnc', noListener: true });
+		expect(displayOf(none)).toEqual({ note: expect.stringContaining("listen type='none'") });
+		expect(displayOf(graphics(`<graphics type='spice' autoport='yes'><listen type='address'/></graphics><graphics type='egl-headless'/>`)).note).toMatch(/SPICE/);
+		expect(displayOf(graphics(`<graphics type='egl-headless'/><graphics type='sdl'/>`)).note).toContain('(sdl)');
+		// headless: nothing to explain
+		expect(displayOf(graphics(''))).toEqual({});
+	});
+
+	it.skipIf(process.platform === 'win32')('joins a unix socket to stdin/stdout with the command the host runs', async () => {
+		const dir = mkdtempSync(join(tmpdir(), "vmm sock'"));
+		const path = join(dir, 'vnc.sock');
+		const server = createServer((socket) => socket.end('RFB 003.008\n')).listen(path);
+		await new Promise((resolve) => server.once('listening', resolve));
+		try {
+			const child = spawn('sh', ['-c', socketCommand(path)], { stdio: ['pipe', 'pipe', 'inherit'] });
+			const greeting = await new Promise<string>((resolve) => child.stdout.once('data', (d: Buffer) => resolve(d.toString())));
+			child.kill();
+			expect(greeting).toBe('RFB 003.008\n');
+		} finally {
+			server.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('quotes the socket path for the shell on the libvirt host', () => {
+		expect(socketCommand("/run/it's here.sock")).toContain(`UNIX-CONNECT:'/run/it'\\''s here.sock'`);
+		expect(socketCommand('/run/v.sock')).toContain("nc -U '/run/v.sock'");
 	});
 });
