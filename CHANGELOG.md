@@ -1,5 +1,17 @@
 # Changelog
 
+# [0.20.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/v0.19.0...v0.20.0) (2026-12-02)
+
+
+### Bug Fixes
+
+* say why Attach to Running VM found nothing, and keep the notice up ([c349439](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/c34943937b9ad43f860e09d6730d6a1b42f0de5d))
+
+
+### Features
+
+* say why a display cannot be opened (SPICE, SASL, TLS) ([da1c095](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/da1c095fd0f08adcfa18cefb977c23214b9b4b60))
+
 # [0.19.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/v0.18.0...v0.19.0) (2026-12-02)
 
 
