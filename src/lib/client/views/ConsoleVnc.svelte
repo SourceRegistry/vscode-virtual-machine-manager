@@ -17,9 +17,11 @@
 	let rfb: RFB | undefined;
 	let channel: PostMessageChannel | undefined;
 	let password: string | undefined;
+	let awaitingPassword = false;
 
 	function createSession() {
 		password = undefined;
+		awaitingPassword = false;
 		rfb?.disconnect();
 		channel = new PostMessageChannel();
 		rfb = new RFB(screen, channel, { shared: true });
@@ -29,7 +31,13 @@
 		rfb.background = 'var(--vscode-editor-background)';
 		const current = rfb;
 		rfb.addEventListener('credentialsrequired', () => {
-			if (rfb === current && password) current.sendCredentials({ password });
+			if (rfb !== current) return;
+			if (password !== undefined) current.sendCredentials({ password });
+			else {
+				// The provider gave none (e.g. QEMU `-vnc …,password=on`): the host asks the user.
+				awaitingPassword = true;
+				post({ kind: 'console.credentialsRequired' });
+			}
 		});
 		rfb.addEventListener('connect', () => {
 			if (rfb === current) current.focus();
@@ -70,6 +78,10 @@
 			switch (msg.kind) {
 				case 'console.credentials':
 					password = msg.password;
+					if (awaitingPassword && rfb) {
+						awaitingPassword = false;
+						rfb.sendCredentials({ password });
+					}
 					break;
 				case 'console.status':
 					status = msg.status;

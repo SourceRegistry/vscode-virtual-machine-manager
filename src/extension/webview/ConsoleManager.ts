@@ -84,6 +84,9 @@ class ConsoleSession implements vscode.Disposable {
 				else log.info(line);
 				break;
 			}
+			case 'console.credentialsRequired':
+				void this.askVncPassword();
+				break;
 			case 'console.socket':
 				if (message.action === 'open') this.openGateway();
 				else this.closeGateway();
@@ -267,6 +270,28 @@ class ConsoleSession implements vscode.Disposable {
 
 	power(action: PowerAction): Promise<void> {
 		return this.manager.power(this.ref, action);
+	}
+
+	/**
+	 * The VNC server asks for a password the provider did not give (e.g. QEMU `-vnc …,password=on`).
+	 * Used for this connection only: never stored. Reconnect asks again.
+	 */
+	private async askVncPassword(): Promise<void> {
+		const generation = this.generation;
+		const name = this.manager.findVm(this.ref)?.vm.name ?? 'the virtual machine';
+		const password = await vscode.window.showInputBox({
+			title: `VNC password of ${name}`,
+			prompt: 'The display of this machine asks for a password. It is used for this connection only and is not saved.',
+			password: true,
+			ignoreFocusOut: true
+		});
+		if (generation !== this.generation || !this.stream) return;
+		if (password === undefined) {
+			this.closeStream();
+			await this.channel.post({ kind: 'console.status', status: 'error', message: 'The display asks for a password. Reconnect to enter it.' });
+			return;
+		}
+		await this.channel.post({ kind: 'console.credentials', password });
 	}
 
 	private closeStream(): void {

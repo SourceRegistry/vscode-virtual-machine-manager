@@ -195,6 +195,8 @@ export type WebviewToHost =
 	| { kind: 'ready' }
 	| { kind: 'request'; id: number; method: RpcMethod; params?: unknown }
 	| { kind: 'console.input'; data: Uint8Array }
+	/** The VNC server asks for a password the provider did not give: the host prompts for one. */
+	| { kind: 'console.credentialsRequired' }
 	/** RDP client opened / closed its (relayed) gateway socket. */
 	| { kind: 'console.socket'; action: 'open' | 'close' }
 	/** Diagnostics from a console view, written to the VM Manager output channel. */
