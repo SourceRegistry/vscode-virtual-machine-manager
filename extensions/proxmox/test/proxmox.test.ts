@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Client } from 'pve-client';
-import { connectionOptions, hasDisplay, macAddresses, ProxmoxConnection, proxmoxConsoles } from '../src/ProxmoxProvider';
+import { connectionOptions, hasDisplay, macAddresses, memoryMiB, noConsoleNote, ProxmoxConnection, proxmoxConsoles, serialDevice } from '../src/ProxmoxProvider';
 
 const cluster = { id: 'test', name: 'Test', providerId: 'proxmox', config: { endpoint: 'https://pve.test:8006', tokenId: 'user@pve!vscode' } };
 function fixture() {
@@ -20,10 +20,29 @@ describe('Proxmox console choice', () => {
 		expect(proxmoxConsoles(true, { vga: 'std' })).toEqual(['serial']);
 	});
 
-	it('gives a VM with a display only the display, even with a serial port', () => {
-		expect(proxmoxConsoles(false, { serial0: 'socket' })).toEqual(['vnc']);
-		expect(proxmoxConsoles(false, { vga: 'virtio,memory=32', serial0: 'socket' })).toEqual(['vnc']);
+	it('gives a VM with a display the display, and the terminal too when it has a serial socket', () => {
+		expect(proxmoxConsoles(false, {})).toEqual(['vnc']);
+		expect(proxmoxConsoles(false, { serial0: 'socket' })).toEqual(['vnc', 'serial']);
+		expect(proxmoxConsoles(false, { vga: 'virtio,memory=32', serial2: 'socket' })).toEqual(['vnc', 'serial']);
+		expect(proxmoxConsoles(false, { vga: 'std', serial0: '/dev/ttyS0' })).toEqual(['vnc']);
 		expect(proxmoxConsoles(false, undefined)).toEqual(['vnc']);
+	});
+
+	it('attaches the terminal to the port vga names, else the first socket port', () => {
+		expect(serialDevice({ vga: 'serial1', serial0: 'socket', serial1: 'socket' })).toBe('serial1');
+		expect(serialDevice({ vga: 'serial1,foo=bar', serial1: 'socket' })).toBe('serial1');
+		expect(serialDevice({ vga: 'serial3', serial2: 'socket' })).toBe('serial2');
+		expect(serialDevice({ serial0: '/dev/ttyS0', serial1: 'socket' })).toBe('serial1');
+		expect(serialDevice({ vga: 'std' })).toBeUndefined();
+	});
+
+	it('says why a VM has no console', () => {
+		expect(noConsoleNote(false, { vga: 'serial1' })).toContain('add serial1 as a serial port');
+		expect(noConsoleNote(false, { vga: 'none' })).toContain('vga: none');
+		expect(noConsoleNote(false, { vga: 'none', serial0: 'socket' })).toBeUndefined();
+		expect(noConsoleNote(false, {})).toBeUndefined();
+		expect(noConsoleNote(false, undefined)).toBeUndefined();
+		expect(noConsoleNote(true, undefined)).toBeUndefined();
 	});
 
 	it('gives a display-less VM the terminal only when a serial socket exists', () => {
@@ -32,6 +51,14 @@ describe('Proxmox console choice', () => {
 		expect(proxmoxConsoles(false, { vga: 'none', serial0: 'socket' })).toEqual(['serial']);
 		expect(proxmoxConsoles(false, { vga: 'serial0' })).toEqual([]);
 		expect(proxmoxConsoles(false, { vga: 'none', serial0: '/dev/ttyS0' })).toEqual([]);
+	});
+
+	it('reads memory as a number or a Proxmox VE 9 property string', () => {
+		expect(memoryMiB(2048)).toBe(2048);
+		expect(memoryMiB('4096')).toBe(4096);
+		expect(memoryMiB('current=8192')).toBe(8192);
+		expect(memoryMiB(undefined)).toBeUndefined();
+		expect(memoryMiB('junk')).toBeUndefined();
 	});
 
 	it('reads the display type from vga', () => {
@@ -109,16 +136,23 @@ describe('Proxmox provider', () => {
 		expect(guests.find((v) => v.id === '200')).toMatchObject({ guestKind: 'container', description: 'LXC container' });
 		expect(guests.find((v) => v.id === '100')?.guestKind).toBe('vm');
 	});
-	it('offers the terminal of a QEMU VM only without a display and with a serial socket', async () => {
+	it('offers the terminal of a QEMU VM whenever it has a serial socket, reading a running VM\'s current config', async () => {
 		const { connection, config } = fixture();
 		config.get.mockResolvedValueOnce({ name: 'test', memory: 2048, cores: 2, onboot: 1, serial1: 'socket' });
-		expect((await connection.listVms('pve'))[0].consoles).toEqual(['vnc']);
+		expect((await connection.listVms('pve'))[0].consoles).toEqual(['vnc', 'serial']);
+		// VM 100 runs: its config is read without pending changes; template 101 does not.
+		expect(config.get).toHaveBeenNthCalledWith(1, { $query: { current: 1 } });
+		expect(config.get).toHaveBeenNthCalledWith(2, undefined);
 		config.get.mockResolvedValueOnce({ name: 'test', vga: 'serial1', serial1: 'socket' });
 		expect((await connection.listVms('pve'))[0].consoles).toEqual(['serial']);
 		config.get.mockResolvedValueOnce({ name: 'test', vga: 'serial1' });
-		expect((await connection.listVms('pve'))[0].consoles).toEqual([]);
+		const [noPort] = await connection.listVms('pve');
+		expect(noPort.consoles).toEqual([]);
+		expect(noPort.displayNote).toContain('add serial1 as a serial port');
 		config.get.mockRejectedValueOnce(new Error('No config permission'));
-		expect((await connection.listVms('pve'))[0].consoles).toEqual(['vnc']);
+		const [unknown] = await connection.listVms('pve');
+		expect(unknown.consoles).toEqual(['vnc']);
+		expect(unknown.displayNote).toBeUndefined();
 	});
 	it('lists containers on nodes without QEMU VMs and routes their actions to LXC', async () => {
 		const { connection, client, lxc, status, config } = fixture();
