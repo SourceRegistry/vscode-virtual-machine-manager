@@ -70,6 +70,8 @@ export interface VmRuntime {
 	/** Adopted VM: VNC host when not localhost, or its unix socket. */
 	vncHost?: string;
 	vncSocket?: string;
+	/** Sign-in of the VNC server, in `query-vnc`'s words (`vnc` = password); absent = none. */
+	vncAuth?: string;
 	serialPort?: number;
 	/** Adopted VM: serial host when not localhost, its unix socket, and whether it speaks telnet. */
 	serialHost?: string;

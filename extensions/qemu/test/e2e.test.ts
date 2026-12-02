@@ -370,6 +370,65 @@ describe.skipIf(!process.env.VMM_E2E_QEMU)('QEMU provider end to end', () => {
 			await connection.deleteVm('local', imported!.id, { deleteDisks: false });
 			expect(fs.existsSync(disk)).toBe(true);
 		}, 90_000);
+
+		it('opens the display QEMU really serves: a to= range past a taken port, behind a password; refuses SASL', async () => {
+			const attach = async (vnc: string) => {
+				const qmpPort = await freePort();
+				const process = spawn('qemu-system-x86_64', ['-name', 'outside-vnc', '-machine', 'q35', '-accel', 'tcg', '-m', '128', '-display', 'none', '-vnc', vnc, '-qmp', `tcp:127.0.0.1:${qmpPort},server=on,wait=off`, '-S'], { stdio: 'ignore' });
+				child = process;
+				for (let i = 0; i < 50; i++) {
+					const up = await new Promise<boolean>((resolve) => {
+						const s = net.connect(qmpPort, '127.0.0.1', () => (s.destroy(), resolve(true)));
+						s.once('error', () => resolve(false));
+					});
+					if (up) break;
+					await new Promise((r) => setTimeout(r, 100));
+				}
+				const found = (await connection.scanExternalVms!('local')).find((v) => v.id === String(process.pid));
+				// QEMU refused the options (a build without SASL): there is no process to attach to.
+				if (!found) return undefined;
+				const { vm, warning } = await connection.adoptExternalVm!('local', found.id);
+				const stop = async () => {
+					await connection.power('local', vm.id, 'stop');
+					for (let i = 0; i < 30 && process.exitCode === null && process.signalCode === null; i++) await new Promise((r) => setTimeout(r, 100));
+				};
+				return { vm, warning, stop };
+			};
+
+			// The first display of the range is taken: QEMU moves on, and only QMP knows where to. Were
+			// the console opened on the guessed port, it would reach this silent listener and get no greeting.
+			const first = await freePort(5900, 5980);
+			const taken = net.createServer().listen(first, '127.0.0.1');
+			await new Promise((r) => taken.once('listening', r));
+			try {
+				const { vm, warning, stop } = (await attach(`127.0.0.1:${first - 5900},to=${first - 5900 + 10},password=on`))!;
+				expect(warning).toBeUndefined();
+				expect(vm.consoles).toEqual(['vnc']);
+				expect((await connection.listVms('local')).find((v) => v.id === vm.id)).toMatchObject({ consoles: ['vnc'] });
+				const display = await connection.openConsole('local', vm.id, 'vnc');
+				try {
+					const greeting = await new Promise<string>((resolve) => display.stream.once('data', (chunk: Buffer) => resolve(chunk.toString('latin1'))));
+					expect(greeting).toMatch(/^RFB 003\.\d{3}\n/);
+					display.stream.write('RFB 003.008\n');
+					// One security type offered, 2 = VNC authentication: the viewer then asks for the password.
+					const types = await new Promise<Buffer>((resolve) => display.stream.once('data', resolve));
+					expect([...types]).toEqual([1, 2]);
+				} finally {
+					display.dispose();
+				}
+				await stop();
+			} finally {
+				taken.close();
+			}
+
+			const sasl = await attach(`127.0.0.1:${first - 5900},sasl=on`);
+			if (!sasl) return;
+			try {
+				await expect(connection.openConsole('local', sasl.vm.id, 'vnc')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('SASL') });
+			} finally {
+				await sasl.stop();
+			}
+		}, 90_000);
 	});
 
 	it('adds, grows, converts, exports and removes disks', async () => {

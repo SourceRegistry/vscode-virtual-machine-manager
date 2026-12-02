@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findExternalVms, isQemuSystemBinary, parseMemory, parseMonitorAddress, parseOptionValue, parsePsList, parseQemuCommand, parseSerialAddress, parseVnc, parseVncEndpoint } from '../src/scan';
+import { findExternalVms, isQemuSystemBinary, parseMemory, parseMonitorAddress, parseOptionValue, parsePsList, parseQemuCommand, parseSerialAddress, parseVnc, parseVncEndpoint, unsupportedVncAuth, vncFromQuery } from '../src/scan';
 
 describe('parsePsList', () => {
 	it('reads pid and command', () => {
@@ -101,6 +101,49 @@ describe('display and serial of a running QEMU', () => {
 		expect(parseVncEndpoint('none')).toBeUndefined();
 		expect(parse('-display vnc=:4')).toMatchObject({ vncPort: 5904 });
 		expect(parse('-vnc unix:/run/vm.vnc')).toMatchObject({ vncSocket: '/run/vm.vnc' });
+	});
+
+	it('reads IPv6, the keyed form, to= ranges and the sign-in', () => {
+		expect(parseVncEndpoint('[::1]:4')).toEqual({ port: 5904, host: '::1' });
+		expect(parseVncEndpoint('[::]:5')).toEqual({ port: 5905, host: undefined });
+		expect(parseVnc('[::1]:4')).toBe(5904);
+		expect(parseVncEndpoint('vnc=unix:/run/v.sock')).toEqual({ socket: '/run/v.sock' });
+		expect(parseVncEndpoint('vnc=127.0.0.1:6,share=ignore')).toEqual({ port: 5906, host: '127.0.0.1' });
+		expect(parseVncEndpoint('localhost:0,to=10')).toEqual({ port: 5900, host: 'localhost', range: true });
+		expect(parseVncEndpoint(':1,password=on')).toMatchObject({ port: 5901, auth: 'vnc' });
+		expect(parseVncEndpoint(':1,password')).toMatchObject({ auth: 'vnc' });
+		expect(parseVncEndpoint(':1,password=off')?.auth).toBeUndefined();
+		expect(parseVncEndpoint(':1,password-secret=sec0')).toMatchObject({ auth: 'vnc' });
+		expect(parseVncEndpoint(':1,sasl=on,password=on')).toMatchObject({ auth: 'sasl' });
+		expect(parseVncEndpoint(':1,tls-creds=tls0')).toMatchObject({ auth: 'vencrypt' });
+		expect(parseVncEndpoint('unix:/run/v.sock,password=on')).toEqual({ socket: '/run/v.sock', auth: 'vnc' });
+	});
+
+	it('keeps -display options and ignores displays that are not VNC', () => {
+		expect(parse('-display vnc=:4,password=on')).toMatchObject({ vncPort: 5904, vncAuth: 'vnc' });
+		expect(parse('-display vnc=unix:/run/a.sock')).toMatchObject({ vncSocket: '/run/a.sock' });
+		// A later native window does not hide an earlier VNC server.
+		expect(parse('-vnc :2 -display gtk')).toMatchObject({ vncPort: 5902 });
+		expect(parse('-display cocoa').vncPort).toBeUndefined();
+		expect(parse('-vnc vnc=[::1]:3')).toMatchObject({ vncPort: 5903, vncHost: '::1' });
+	});
+
+	it("maps query-vnc's answer (as QEMU 10 gives it) to an endpoint", () => {
+		expect(vncFromQuery({ enabled: true, auth: 'none', family: 'ipv4', service: '5900', host: '127.0.0.1' })).toEqual({ port: 5900, host: '127.0.0.1' });
+		expect(vncFromQuery({ enabled: true, auth: 'none', family: 'ipv6', service: '5901', host: '::' })).toEqual({ port: 5901, host: undefined });
+		expect(vncFromQuery({ enabled: true, auth: 'vnc', family: 'ipv6', service: '5904', host: '::1' })).toEqual({ port: 5904, host: '::1', auth: 'vnc' });
+		expect(vncFromQuery({ enabled: true, auth: 'none', family: 'unix', service: '/run/v.sock', host: '' })).toEqual({ socket: '/run/v.sock' });
+		expect(vncFromQuery({ enabled: false })).toBeUndefined();
+		expect(vncFromQuery({ enabled: true, family: 'ipv4', service: 'bogus' })).toBeUndefined();
+	});
+
+	it('names sign-ins the built-in viewer cannot do', () => {
+		expect(unsupportedVncAuth(undefined)).toBeUndefined();
+		expect(unsupportedVncAuth('none')).toBeUndefined();
+		expect(unsupportedVncAuth('vnc')).toBeUndefined();
+		expect(unsupportedVncAuth('sasl')).toBe('SASL sign-in');
+		expect(unsupportedVncAuth('vencrypt+x509+none')).toBe('TLS (VeNCrypt)');
+		expect(unsupportedVncAuth('tls')).toBe('TLS (VeNCrypt)');
 	});
 
 	it('reads listening -serial sockets only', () => {
