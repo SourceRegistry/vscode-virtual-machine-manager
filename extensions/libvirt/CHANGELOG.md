@@ -1,5 +1,13 @@
 # Changelog
 
+# [1.6.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-libvirt-v1.5.1...vm-manager-libvirt-v1.6.0) (2026-12-02)
+
+
+### Features
+
+* libvirt displays on unix sockets over SSH, and clear reasons when there is none ([72fb497](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/72fb4977c5c78d0d8e2c920ac29deb71fd13faa6))
+* say why a display cannot be opened (SPICE, SASL, TLS) ([da1c095](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/da1c095fd0f08adcfa18cefb977c23214b9b4b60))
+
 ## [1.5.1](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-libvirt-v1.5.0...vm-manager-libvirt-v1.5.1) (2026-11-13)
 
 
