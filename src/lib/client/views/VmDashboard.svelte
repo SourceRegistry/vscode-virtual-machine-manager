@@ -299,6 +299,8 @@
 				{/if}
 				{#if hasDisplay}
 					<Button transparent disabled={!running} onclick={() => run('vmm.connectGraphical')}><Icon icon="display" margin="right" />Display</Button>
+				{:else if vm.displayNote}
+					<span class="muted display-note"><Icon icon="display" margin="right" />{vm.displayNote}</span>
 				{/if}
 				{#if availableConsoles.includes('serial')}
 					<Button transparent disabled={!running} onclick={() => run('vmm.connectSerial')}><Icon icon="terminal" margin="right" />Terminal</Button>
@@ -726,6 +728,9 @@
 	}
 	.muted {
 		color: var(--vscode-descriptionForeground);
+	}
+	.display-note {
+		align-self: center;
 	}
 	.error {
 		color: var(--vscode-errorForeground);

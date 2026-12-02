@@ -4,6 +4,7 @@
 	import type { BootData, ConsoleStatus } from '../../../shared/protocol';
 	import ConsoleOverlay from '../components/ConsoleOverlay.svelte';
 	import { PostMessageChannel } from '../console/PostMessageChannel';
+	import { SecuritySniffer, unsupportedSignIn } from '../console/rfbSecurity';
 	import { keysym, normalizeNewlines, sleep, TYPING_DELAY_MS, usKey, XK_SHIFT_L } from '../console/typing';
 	import { onMessage, post } from '../rpc/bridge';
 
@@ -18,10 +19,15 @@
 	let channel: PostMessageChannel | undefined;
 	let password: string | undefined;
 	let awaitingPassword = false;
+	/** What the server offered to sign in with, and whether noVNC got past the sign-in. */
+	let sniffer = new SecuritySniffer();
+	let connected = false;
 
 	function createSession() {
 		password = undefined;
 		awaitingPassword = false;
+		sniffer = new SecuritySniffer();
+		connected = false;
 		rfb?.disconnect();
 		channel = new PostMessageChannel();
 		rfb = new RFB(screen, channel, { shared: true });
@@ -40,14 +46,22 @@
 			}
 		});
 		rfb.addEventListener('connect', () => {
-			if (rfb === current) current.focus();
+			if (rfb !== current) return;
+			connected = true;
+			current.focus();
 		});
 		rfb.addEventListener('disconnect', (event) => {
 			if (rfb !== current) return;
 			const clean = (event as CustomEvent<{ clean: boolean }>).detail?.clean;
 			if (status === 'open') {
 				status = clean ? 'closed' : 'error';
-				message = clean ? 'The VNC session ended.' : 'The VNC connection was lost.';
+				// Dropped before signing in: noVNC only logs why. The server's offer says whether it was the sign-in.
+				const signIn = !connected && sniffer.types ? unsupportedSignIn(sniffer.types) : undefined;
+				message = signIn
+					? `The display asks for ${signIn}, which the built-in viewer cannot do. Open it with a native VNC client.`
+					: clean
+						? 'The VNC session ended.'
+						: 'The VNC connection was lost.';
 			}
 		});
 		rfb.addEventListener('securityfailure', (event) => {
@@ -91,6 +105,7 @@
 					else channel?.markClosed(msg.message);
 					break;
 				case 'console.data':
+					if (!connected) sniffer.push(msg.data);
 					channel?.receive(msg.data);
 					break;
 				case 'console.type':

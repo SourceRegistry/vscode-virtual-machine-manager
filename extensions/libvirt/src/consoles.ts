@@ -10,9 +10,24 @@ export interface Endpoint { host?: string; port?: number; path?: string }
 
 /** A TCP port on the libvirt host, reached through `ssh -W`: nothing listens on this computer. */
 export function sshTunnel(target: SshTarget, host: string, port: number): Promise<Duplex> {
+	// `-W` is an option of ssh, so it goes before `--`, which ends the options ahead of the host name.
+	return sshStream(target, ['-W', `${host.includes(':') ? `[${host}]` : host}:${port}`], undefined, `${host}:${port}`);
+}
+
+/** A unix socket on the libvirt host (a VNC display with `<listen type='socket'/>`): ssh has no `-W` for those. */
+export function sshSocketTunnel(target: SshTarget, path: string): Promise<Duplex> {
+	return sshStream(target, [], socketCommand(path), path);
+}
+
+/** Joins a unix socket on the host to the ssh session's stdin/stdout, with socat or else `nc -U`. */
+export function socketCommand(path: string): string {
+	const q = `'${path.replace(/'/g, `'\\''`)}'`;
+	return `if command -v socat >/dev/null 2>&1; then exec socat - UNIX-CONNECT:${q}; elif command -v nc >/dev/null 2>&1; then exec nc -U ${q}; else echo 'socat or nc is needed on the libvirt host to reach a unix socket' >&2; exit 1; fi`;
+}
+
+function sshStream(target: SshTarget, options: string[], command: string | undefined, what: string): Promise<Duplex> {
 	return new Promise((resolve, reject) => {
-		// `-W` is an option of ssh, so it goes before `--`, which ends the options ahead of the host name.
-		const args = ['-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', ...(target.port ? ['-p', String(target.port)] : []), '-W', `${host.includes(':') ? `[${host}]` : host}:${port}`, '--', `${target.user ? `${target.user}@` : ''}${target.host}`];
+		const args = ['-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', ...(target.port ? ['-p', String(target.port)] : []), ...options, '--', `${target.user ? `${target.user}@` : ''}${target.host}`, ...(command ? [command] : [])];
 		const child = spawn('ssh', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
 		let stderr = '';
 		let opened = false;
@@ -30,7 +45,7 @@ export function sshTunnel(target: SshTarget, host: string, port: number): Promis
 		child.stdout.on('end', () => stream.push(null));
 		const fail = (message: string) => { clearTimeout(ready); child.kill(); reject(new ProviderError(`${message}${stderr.trim() ? ` (${stderr.trim().split(/\r?\n/).pop()})` : ''}`, 'unavailable')); };
 		child.once('error', (e) => fail(`Could not start ssh: ${e.message}`));
-		child.once('exit', () => { if (!opened) fail(`The SSH tunnel to ${host}:${port} closed. Is the display listening there?`); else stream.destroy(); });
+		child.once('exit', () => { if (!opened) fail(`The SSH tunnel to ${what} closed. Is the display listening there?`); else stream.destroy(); });
 		// A VNC server speaks first, so the first byte means the tunnel works; a quiet port (a serial console) counts as up after a while.
 		const ready = setTimeout(() => { if (!opened) { opened = true; resolve(stream); } }, 6000);
 	});
@@ -48,8 +63,7 @@ function connectSocket(options: { host?: string; port?: number; path?: string })
 export async function openEndpoint(endpoint: Endpoint, ssh: SshTarget | undefined, what: string): Promise<ConsoleStream> {
 	try {
 		if (ssh) {
-			if (endpoint.path) throw new ProviderError(`The ${what} is a socket on the host (${endpoint.path}); only network ports can be reached over SSH.`, 'unsupported');
-			const stream = await sshTunnel(ssh, endpoint.host ?? '127.0.0.1', endpoint.port!);
+			const stream = endpoint.path ? await sshSocketTunnel(ssh, endpoint.path) : await sshTunnel(ssh, endpoint.host ?? '127.0.0.1', endpoint.port!);
 			return { stream, dispose: () => stream.destroy() };
 		}
 		const socket = await connectSocket(endpoint);

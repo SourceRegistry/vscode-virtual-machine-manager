@@ -258,6 +258,11 @@ export interface VmInfo {
 	displayId?: string;
 	/** Narrows `Capabilities.consoles` for this VM (e.g. serial port not configured). */
 	consoles?: ConsoleKind[];
+	/**
+	 * Why this VM has no display VM Manager can open, when it has one of some other kind (e.g. "Its
+	 * display uses SPICE, …"). Shown on the details page in place of the Display button.
+	 */
+	displayNote?: string;
 	/** A CD/DVD drive of this VM holds media (an ISO): the core offers a quick eject. */
 	mediaInserted?: boolean;
 	/**
