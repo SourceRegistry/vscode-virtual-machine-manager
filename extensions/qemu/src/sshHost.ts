@@ -389,7 +389,8 @@ export class SshHost implements Host {
 	}
 
 	connect(port: number, address = '127.0.0.1'): Promise<Duplex> {
-		return this.tunnel([...this.base, '-W', `${address}:${port}`, this.target.host]);
+		// An IPv6 address (a VNC server on `::1`) needs brackets to keep its colons apart from the port.
+		return this.tunnel([...this.base, '-W', `${address.includes(':') ? `[${address}]` : address}:${port}`, this.target.host]);
 	}
 
 	/** A unix socket has no `-W`: `socat` (or `nc -U`) on the host joins it to the ssh session. */

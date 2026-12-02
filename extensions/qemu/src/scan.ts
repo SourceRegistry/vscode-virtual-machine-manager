@@ -34,6 +34,8 @@ export interface ExternalVm {
 	vncHost?: string;
 	/** Unix socket of the VNC server (`-vnc unix:/path`). */
 	vncSocket?: string;
+	/** How the VNC server signs clients in, in `query-vnc`'s words; absent = none. */
+	vncAuth?: string;
 	/** The first serial port, when it is a socket QEMU listens on (`pty`, `stdio`, files … cannot be opened). */
 	serial?: SerialEndpoint;
 	machine?: string;
@@ -147,15 +149,82 @@ function chardevEndpoint(options: Map<string, string>): QmpEndpoint | undefined 
 	return undefined;
 }
 
-/** A connectable VNC server: TCP (`127.0.0.1:1`, `:0`) or a unix socket. `none`, `to=` ranges aside. */
-export function parseVncEndpoint(value: string): { host?: string; port?: number; socket?: string } | undefined {
-	const { head } = parseOptionValue(value);
-	const unix = /^unix:(.+)$/.exec(head);
-	if (unix) return { socket: unix[1] };
-	const port = parseVnc(value);
-	if (port === undefined) return undefined;
-	const host = /^\[?([^\]]*)\]?:\d+$/.exec(head)?.[1];
-	return { port, host: host && !isAnyAddress(host) ? host : undefined };
+/** Where a VNC server listens and how it signs clients in. */
+export interface VncEndpoint {
+	/** Absent = localhost. */
+	host?: string;
+	port?: number;
+	socket?: string;
+	/** `query-vnc`'s `auth`: `none`, `vnc` (password), `sasl`, `vencrypt+…`, `tls`. Absent = none. */
+	auth?: string;
+	/** `to=`: QEMU took the first free display from `port` up, so `port` is only the first it tried. */
+	range?: boolean;
+}
+
+/**
+ * A connectable VNC server from a `-vnc` value: TCP (`127.0.0.1:1`, `:0`, `[::1]:2`) or a unix
+ * socket, also in the keyed form (`vnc=unix:/path`). `none` has none.
+ */
+export function parseVncEndpoint(value: string): VncEndpoint | undefined {
+	const { head, options } = parseOptionValue(value);
+	const display = options.get('vnc') ?? head;
+	const auth = vncAuthOption(options);
+	const unix = /^unix:(.+)$/.exec(display);
+	if (unix) return { socket: unix[1], ...auth };
+	const address = vncAddress(display);
+	if (!address) return undefined;
+	return { port: address.port, host: isAnyAddress(address.host) ? undefined : address.host, ...auth, ...(options.has('to') ? { range: true } : {}) };
+}
+
+/** `host:N`, `:N`, `[v6]:N` → host and TCP port (display N is port 5900 + N). */
+function vncAddress(display: string): { host: string; port: number } | undefined {
+	const match = /^(?:\[([^\]]*)\]|([^:[\]]*)):(\d+)$/.exec(display);
+	if (!match) return undefined;
+	return { host: match[1] ?? match[2] ?? '', port: 5900 + Number(match[3]) };
+}
+
+/** The sign-in a `-vnc` command line asks for, named as `query-vnc` reports it. */
+function vncAuthOption(options: Map<string, string>): { auth?: string } {
+	if (isOn(options, 'sasl')) return { auth: 'sasl' };
+	if (options.has('tls-creds') || isOn(options, 'tls')) return { auth: 'vencrypt' };
+	if (isOn(options, 'password') || options.has('password-secret')) return { auth: 'vnc' };
+	return {};
+}
+
+/** `query-vnc`'s answer (`clients` aside). */
+export interface QmpVncInfo {
+	enabled: boolean;
+	host?: string;
+	service?: string;
+	family?: 'ipv4' | 'ipv6' | 'unix' | 'unknown';
+	auth?: string;
+}
+
+/**
+ * What a running QEMU says about its VNC server: the port it really bound (also for `to=` ranges),
+ * the address and the sign-in. `undefined` = no VNC server (`-vnc none`, or none at all).
+ */
+export function vncFromQuery(info: QmpVncInfo): VncEndpoint | undefined {
+	if (!info.enabled) return undefined;
+	const auth = info.auth && info.auth !== 'none' ? { auth: info.auth } : {};
+	if (info.family === 'unix') {
+		const socket = info.service || info.host;
+		return socket ? { socket, ...auth } : undefined;
+	}
+	const port = Number(info.service);
+	if (!Number.isInteger(port) || port <= 0) return undefined;
+	return { port, host: !info.host || isAnyAddress(info.host) ? undefined : info.host, ...auth };
+}
+
+/**
+ * Why the built-in viewer cannot sign in to a VNC server, or `undefined` when it can: no sign-in, or
+ * a VNC password (asked for when connecting). SASL and TLS (VeNCrypt) need a native client.
+ */
+export function unsupportedVncAuth(auth: string | undefined): string | undefined {
+	if (!auth || auth === 'none' || auth === 'vnc') return undefined;
+	if (auth === 'sasl') return 'SASL sign-in';
+	if (auth.startsWith('vencrypt') || auth === 'tls') return 'TLS (VeNCrypt)';
+	return `"${auth}" sign-in`;
 }
 
 /** `0.0.0.0` / `::` listen everywhere: localhost reaches them. */
@@ -191,13 +260,9 @@ function chardevSerial(options: Map<string, string>): SerialEndpoint | undefined
 /** Devices whose chardev is a guest console: legacy UARTs, the PCI UART and virtio consoles (hvc0). */
 const SERIAL_DEVICES = new Set(['isa-serial', 'pci-serial', 'virtconsole', 'pl011']);
 
-/** `-vnc 127.0.0.1:1` / `:0` → TCP port; `unix:` and `none` have none. */
+/** `-vnc 127.0.0.1:1` / `:0` / `[::1]:2` → TCP port; `unix:` and `none` have none. */
 export function parseVnc(value: string): number | undefined {
-	const { head } = parseOptionValue(value);
-	const match = /^(?:[^:]*):(\d+)$/.exec(head);
-	if (!match) return undefined;
-	// `host:N` is display N, i.e. TCP port 5900 + N.
-	return 5900 + Number(match[1]);
+	return parseVncEndpoint(value)?.port;
 }
 
 function diskFile(value: string): { file?: string; cdrom: boolean } {
@@ -289,12 +354,10 @@ export function parseQemuCommand(entry: ProcessEntry): ExternalVm | undefined {
 			case '-vnc':
 				setVnc(vm, value);
 				break;
-			case '-display': {
-				// `-display vnc=:1` is another spelling of `-vnc :1`.
-				const vnc = parseOptionValue(value).options.get('vnc');
-				if (vnc) setVnc(vm, vnc);
+			case '-display':
+				// `-display vnc=:1[,password=on]` is another spelling of `-vnc :1`; `-display gtk` & co. are no VNC.
+				if (parseOptionValue(value).options.has('vnc')) setVnc(vm, value);
 				break;
-			}
 			default:
 				continue;
 		}
@@ -311,6 +374,7 @@ function setVnc(vm: ExternalVm, value: string): void {
 	vm.vncPort = endpoint?.port;
 	vm.vncHost = endpoint?.host;
 	vm.vncSocket = endpoint?.socket;
+	vm.vncAuth = endpoint?.auth;
 }
 
 /** All QEMU VMs in a process list, minus the ones in `exclude` (the pids this extension manages). */

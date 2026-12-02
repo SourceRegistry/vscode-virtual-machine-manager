@@ -79,7 +79,7 @@ import {
 	type PciHostDevice
 } from './passthrough';
 import { candidatesFromFolder, classifyFile, diskFormat, type FolderCandidate, type FolderInput } from './importers';
-import { findExternalVms, type ExternalVm } from './scan';
+import { findExternalVms, unsupportedVncAuth, vncFromQuery, type ExternalVm, type QmpVncInfo } from './scan';
 import {
 	hasMedia,
 	nextCpuSample,
@@ -535,6 +535,33 @@ export class QemuConnection implements ClusterConnection {
 		return promise;
 	}
 
+	/**
+	 * The VNC server as QEMU reports it (`query-vnc`): the port it really bound (also for `to=`
+	 * ranges), the address, the sign-in, and servers turned on or off at run time. Saved to
+	 * runtime.json when it changed. Without a control channel, or when QEMU does not answer, the
+	 * stored endpoint (read from the command line) stands.
+	 */
+	private async liveVnc(id: string, runtime: VmRuntime): Promise<VmRuntime> {
+		if (!hasControlChannel(runtime)) return runtime;
+		let info: QmpVncInfo;
+		try {
+			info = await (await this.client(id, runtime)).execute<QmpVncInfo>('query-vnc');
+		} catch (error) {
+			this.log.debug(`query-vnc ${id}: ${(error as Error).message}`);
+			return runtime;
+		}
+		const endpoint = vncFromQuery(info);
+		const live: VmRuntime = { ...runtime, vncPort: endpoint?.port ?? 0, vncHost: endpoint?.host, vncSocket: endpoint?.socket, vncAuth: endpoint?.auth };
+		const local = (host: string | undefined) => (host === undefined || host === '127.0.0.1' ? undefined : host);
+		const changed =
+			live.vncPort !== runtime.vncPort || local(live.vncHost) !== local(runtime.vncHost) || live.vncSocket !== runtime.vncSocket || live.vncAuth !== runtime.vncAuth;
+		if (changed) {
+			this.log.info(`Display of ${id} is ${endpoint ? (endpoint.socket ?? `${endpoint.host ?? 'localhost'}:${endpoint.port}`) : 'off'}${endpoint?.auth ? ` (sign-in: ${endpoint.auth})` : ''}`);
+			await this.host.writeFile(this.host.path.join(this.dir(id), 'runtime.json'), JSON.stringify(live, null, 2)).catch(() => undefined);
+		}
+		return live;
+	}
+
 	private closeQmp(id: string): void {
 		const existing = this.qmp.get(id);
 		this.qmp.delete(id);
@@ -602,8 +629,10 @@ export class QemuConnection implements ClusterConnection {
 			visible.map(async (def) => {
 				const runtime = await this.runtime(def.id);
 				const state = await this.state(def, runtime);
+				// An adopted VM's display can come and go at run time (`change vnc`); this extension's own VMs keep theirs.
+				const display = runtime?.external && state !== 'stopped' ? await this.liveVnc(def.id, runtime) : runtime;
 				const consoles: ConsoleKind[] = [];
-				if (!runtime || runtime.vncPort || runtime.vncSocket) consoles.push('vnc');
+				if (!display || display.vncPort || display.vncSocket) consoles.push('vnc');
 				if (def.serial) consoles.push('serial');
 				let mediaInserted = !!def.cdrom;
 				if (runtime && state !== 'stopped' && hasControlChannel(runtime)) {
@@ -1753,13 +1782,14 @@ export class QemuConnection implements ClusterConnection {
 
 	async openConsole(_nodeId: string, vmId: string, kind: ConsoleKind): Promise<ConsoleStream> {
 		const def = await this.definition(vmId);
-		const runtime = await this.runtime(vmId);
-		if (!runtime) throw new ProviderError(`${def.name} is not running`, 'unavailable');
+		const stored = await this.runtime(vmId);
+		if (!stored) throw new ProviderError(`${def.name} is not running`, 'unavailable');
 		const vnc = kind === 'vnc';
+		const runtime = vnc ? await this.liveVnc(vmId, stored) : stored;
 		const port = vnc ? runtime.vncPort : runtime.serialPort;
 		const socketPath = vnc ? runtime.vncSocket : runtime.serialSocket;
 		if (!port && !socketPath) {
-			if (vnc) throw new ProviderError('This VM has no VNC server VM Manager can reach (it may use a native window).', 'unavailable');
+			if (vnc) throw new ProviderError(`${def.name} has no VNC server VM Manager can reach. It may show its screen in a native window or over SPICE, which VM Manager cannot open.`, 'unavailable');
 			throw new ProviderError(
 				def.origin === 'adopted'
 					? `${def.name} has no serial port on a socket (e.g. -serial telnet:127.0.0.1:4555,server=on,wait=off), so its serial console cannot be opened.`
@@ -1768,6 +1798,11 @@ export class QemuConnection implements ClusterConnection {
 			);
 		}
 		const host = (vnc ? runtime.vncHost : runtime.serialHost) ?? '127.0.0.1';
+		const signIn = vnc ? unsupportedVncAuth(runtime.vncAuth) : undefined;
+		if (signIn) {
+			const where = socketPath ?? `${host.includes(':') ? `[${host}]` : host}:${port}`;
+			throw new ProviderError(`The display of ${def.name} (${where}) asks for ${signIn}, which the built-in viewer cannot do. Open it with a native VNC client.`, 'unsupported');
+		}
 		const socket = await (socketPath ? this.host.connectSocket(socketPath) : this.host.connect(port!, host)).catch((error: Error) => {
 			throw new ProviderError(`Could not open the ${vnc ? 'display' : 'serial console'} of ${def.name} at ${socketPath ?? `${host}:${port}`}: ${error.message}`, 'unavailable');
 		});
@@ -2014,6 +2049,7 @@ export class QemuConnection implements ClusterConnection {
 				vncPort: found.vncPort ?? 0,
 				vncHost: found.vncHost,
 				vncSocket: found.vncSocket,
+				vncAuth: found.vncAuth,
 				serialPort: found.serial?.port,
 				serialHost: found.serial?.host,
 				serialSocket: found.serial?.socket,
@@ -2025,11 +2061,14 @@ export class QemuConnection implements ClusterConnection {
 			await this.host.writeFile(this.host.path.join(dir, 'runtime.json'), JSON.stringify(runtime, null, 2));
 			await this.saveDefinition(def);
 			let warning: string | undefined;
+			let display = runtime;
 			if (!found.qmp) {
 				warning = `${def.name} has no control socket: it is listed, but can only be observed and powered off.`;
 			} else {
 				try {
 					await this.client(id, runtime);
+					// The command line can only guess the port of a `to=` range, and misses `-readconfig` & co.
+					display = await this.liveVnc(id, runtime);
 				} catch (error) {
 					// QMP serves one client at a time: libvirt, UTM or another tool may hold it.
 					this.closeQmp(id);
@@ -2040,7 +2079,7 @@ export class QemuConnection implements ClusterConnection {
 			this.log.info(`Attached to pid ${found.pid} as ${def.name}${warning ? `: ${warning}` : ''}`);
 			this.changes.fire({ nodeId: NODE_ID, vmId: id });
 			const consoles: ConsoleKind[] = [];
-			if (runtime.vncPort || runtime.vncSocket) consoles.push('vnc');
+			if (display.vncPort || display.vncSocket) consoles.push('vnc');
 			if (def.serial) consoles.push('serial');
 			return { vm: { id, name: def.name, state: 'running', cpus: def.cpus, memoryMB: def.memoryMB, origin: 'adopted', controllable: !warning, consoles }, warning };
 		} catch (error) {
