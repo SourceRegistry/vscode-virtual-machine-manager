@@ -86,4 +86,15 @@ describe.skipIf(!enabled)('Hyper-V CIM reads match the cmdlets', () => {
 		}
 		timings.push(`settings (per VM, ${ids.length} VMs): cmdlets ${Math.round(cmdletMs / ids.length)} ms, CIM ${Math.round(cimMs / ids.length)} ms`);
 	}, 600_000);
+
+	it('reads one machine for its console as the list does, with its enhanced session state', async () => {
+		const list = stable(await session.run<Row>(scripts.LIST_VMS_CIM, {}, 120_000));
+		for (const row of list) {
+			const [one] = await session.run<Row>(scripts.VM_CONSOLE_CIM, { id: row.Id }, 60_000);
+			expect({ id: row.Id, Name: one!.Name, State: one!.State, ComPort: one!.ComPort }).toEqual({ id: row.Id, Name: row.Name, State: row.State, ComPort: row.ComPort });
+			// 2 available, 3 not allowed, 6 guest not ready; 0 when this Hyper-V does not report it.
+			expect([0, 2, 3, 6]).toContain(one!.Enhanced);
+		}
+		expect(await session.run<Row>(scripts.VM_CONSOLE_CIM, { id: '00000000-0000-0000-0000-000000000000' })).toEqual([]);
+	}, 300_000);
 });

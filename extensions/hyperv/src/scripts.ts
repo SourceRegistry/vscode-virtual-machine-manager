@@ -57,7 +57,7 @@ function GroupByVm($items) { $map = @{}; foreach ($i in $items) { $k = VmOf $i.I
 function First($map, $key) { if ($map.ContainsKey($key)) { $map[$key][0] } }
 function All($map, $key) { if ($map.ContainsKey($key)) { @($map[$key]) } else { @() } }
 function StateName([int]$s) {
-	switch ($s) { 2 { 'Running' } 3 { 'Off' } 6 { 'Saved' } 10 { 'Starting' } 11 { 'Reset' } 32768 { 'Paused' } 32769 { 'Saved' } 32770 { 'Starting' } 32771 { 'Running' } 32773 { 'Saving' } 32774 { 'Stopping' } 32776 { 'Pausing' } 32777 { 'Resuming' } default { 'Other' } }
+	switch ($s) { 2 { 'Running' } 3 { 'Off' } 6 { 'Saved' } 9 { 'Paused' } 10 { 'Starting' } 11 { 'Reset' } 32768 { 'Paused' } 32769 { 'Saved' } 32770 { 'Starting' } 32771 { 'Running' } 32773 { 'Saving' } 32774 { 'Stopping' } 32776 { 'Pausing' } 32777 { 'Resuming' } default { 'Other' } }
 }
 function MediaOf($sasd) { [string]@($sasd.HostResource)[0] }
 $dvdDisk = 'Microsoft:Hyper-V:Virtual CD/DVD Disk'
@@ -432,7 +432,8 @@ if (-not $global:vmmThumb -or $global:vmmThumb.Id -ne $p.id) {
 	$global:vmmThumb = @{ Id = $p.id; Cs = $cs; Vssd = $vssd; Svc = $svc }
 }
 $cs = Get-CimInstance -Namespace $ns -ClassName Msvm_ComputerSystem -Filter ("Name='" + $p.id + "'")
-if ($cs.EnabledState -ne 2) { throw 'The virtual machine is not running' }
+# Running, or paused (9 in this namespace, 32768 in the old one): a paused machine still has a screen.
+if (@(2, 9, 32768) -notcontains [int]$cs.EnabledState) { throw 'The virtual machine is not running' }
 $w = 1024; $h = 768
 $head = Get-CimAssociatedInstance -InputObject $cs -ResultClassName Msvm_VideoHead | Select-Object -First 1
 if ($head -and $head.CurrentHorizontalResolution) { $w = [int]$head.CurrentHorizontalResolution; $h = [int]$head.CurrentVerticalResolution }
@@ -548,6 +549,28 @@ $vm = Get-VM -Id $p.id
 if ($vm.State -ne 'Off') { throw "Turn $($vm.Name) off first." }
 Remove-VMAssignableDevice -LocationPath $p.path -VM $vm
 Mount-VMHostAssignableDevice -LocationPath $p.path
+`;
+
+/**
+ * One machine, for opening its console: state, COM1 pipe, and whether an enhanced session is possible
+ * right now (`Msvm_ComputerSystem.EnhancedSessionModeState`: 2 = available, 3 = not allowed by the host
+ * or the machine, 6 = allowed but the guest is not ready, e.g. still booting or without xrdp). Nothing
+ * when the machine does not exist.
+ */
+export const VM_CONSOLE_CIM = CIM_COMMON + String.raw`
+$id = ([string]$p.id).ToUpperInvariant()
+if ($id -notmatch "^$guid$") { throw 'Invalid virtual machine id' }
+$cs = Get-CimInstance -Namespace $ns -ClassName Msvm_ComputerSystem -Filter "Name='$id'"
+if (-not $cs) { return }
+$s = Get-CimInstance -Namespace $ns -ClassName Msvm_VirtualSystemSettingData -Filter "VirtualSystemIdentifier='$id' AND VirtualSystemType='Microsoft:Hyper-V:System:Realized'"
+$com1 = @(Get-CimAssociatedInstance -InputObject $s -Association Msvm_VirtualSystemSettingDataComponent -ResultClassName Msvm_SerialPortSettingData) |
+	Where-Object { $_.InstanceID.EndsWith('\0') } | Select-Object -First 1
+[pscustomobject]@{
+	Name = [string]$cs.ElementName
+	State = StateName $cs.EnabledState
+	ComPort = [string]@($com1.Connection)[0]
+	Enhanced = [int]$cs.EnhancedSessionModeState
+}
 `;
 
 export const VM_NAME = String.raw`

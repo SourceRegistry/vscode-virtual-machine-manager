@@ -16,8 +16,11 @@ Manage the Hyper-V virtual machines on your Windows machine from VS Code.
     it asks for an account instead (for a Microsoft account: `MicrosoftAccount\you@example.com` and
     the account password, not the PIN). That sign-in is stored in your OS keychain; **VM: Forget
     Console Sign-in** removes it.
-  * *Basic session* (default) shows the VM's own screen, including firmware and boot. *Enhanced
-    session* (cluster setting) needs guest support (Windows, or Linux with xrdp).
+  * *Automatic* (default, cluster setting *Graphical console*) opens an enhanced session when Hyper-V
+    reports the guest ready for one, and a basic session otherwise, like vmconnect. It decides when
+    the console opens: reconnect once the guest has started to switch to enhanced.
+  * *Basic session* always shows the VM's own screen, including firmware and boot. *Enhanced
+    session* always asks for one; it needs guest support (Windows, or Linux with xrdp).
   * Hyper-V allows one basic console connection per VM; connecting takes over an open vmconnect
     window.
 * Details page with disks, DVD drives, network adapters and live CPU and memory; change or eject the ISO.

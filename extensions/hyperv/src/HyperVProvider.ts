@@ -54,6 +54,29 @@ interface RawVm {
 	HasMedia?: boolean;
 }
 
+/** One machine as `VM_CONSOLE_CIM` describes it. */
+interface RawConsoleVm {
+	Name: string;
+	State: string;
+	ComPort: string;
+	Enhanced: number;
+}
+
+/** The connection's console setting: `auto` picks per machine, like vmconnect.exe. */
+export type ConsoleMode = 'auto' | 'basic' | 'enhanced';
+
+/** `EnhancedSessionModeState` 2: the host allows it and the guest is ready for an enhanced session. */
+const ENHANCED_AVAILABLE = 2;
+
+/**
+ * The VMConnect session to open. `auto` asks for an enhanced session only when the machine can have
+ * one now; anything else (firmware, boot, Linux without xrdp, a host that disallows it) gets basic.
+ */
+export function sessionMode(setting: ConsoleMode, enhancedState: number | undefined): 'basic' | 'enhanced' {
+	if (setting !== 'auto') return setting;
+	return enhancedState === ENHANCED_AVAILABLE ? 'enhanced' : 'basic';
+}
+
 interface RawHost {
 	Name: string;
 	Cpus: number;
@@ -171,12 +194,13 @@ export class HyperVProvider implements HypervisorProvider {
 			key: 'consoleMode',
 			label: 'Graphical console',
 			type: 'select',
-			default: 'basic',
+			default: 'auto',
 			options: [
+				{ value: 'auto', label: 'Automatic (enhanced when the guest is ready for it, like vmconnect)' },
 				{ value: 'basic', label: 'Basic session (any guest, firmware and boot screens)' },
 				{ value: 'enhanced', label: 'Enhanced session (needs guest support, e.g. Windows or xrdp)' }
 			],
-			description: 'Which VMConnect session the in-editor console opens.',
+			description: 'Which VMConnect session the in-editor console opens. Automatic decides when the console opens: reconnect once the guest has started to get an enhanced session.',
 			advanced: true
 		},
 		{
@@ -210,7 +234,7 @@ export class HyperVProvider implements HypervisorProvider {
 		if (process.platform !== 'win32') {
 			throw new ProviderError('Hyper-V is only available on Windows hosts.', 'unsupported');
 		}
-		const consoleMode = cluster.config.consoleMode === 'enhanced' ? 'enhanced' : 'basic';
+		const consoleMode: ConsoleMode = cluster.config.consoleMode === 'enhanced' || cluster.config.consoleMode === 'basic' ? cluster.config.consoleMode : 'auto';
 		const singleSignOn = cluster.config.consoleSignIn !== 'password';
 		return new HyperVConnection(context.log, consoleMode, singleSignOn);
 	}
@@ -249,7 +273,7 @@ export class HyperVConnection implements ClusterConnection {
 
 	constructor(
 		private readonly log: Logger,
-		private readonly consoleMode: 'basic' | 'enhanced' = 'basic',
+		private readonly consoleMode: ConsoleMode = 'auto',
 		private readonly singleSignOn = true
 	) {
 		this.query = new PowerShellSession('query', log);
@@ -581,10 +605,10 @@ export class HyperVConnection implements ClusterConnection {
 	async getRdpTarget(_nodeId: string, vmId: string): Promise<RdpTarget> {
 		assertVmId(vmId);
 		const host = os.hostname();
-		const [account] = await this.run<{ User: string; Domain: string; MicrosoftAccount: string; Passwordless: boolean }>(
-			this.query,
-			scripts.CONSOLE_ACCOUNT
-		).catch(() => []);
+		const [[account], mode] = await Promise.all([
+			this.run<{ User: string; Domain: string; MicrosoftAccount: string; Passwordless: boolean }>(this.query, scripts.CONSOLE_ACCOUNT).catch(() => []),
+			this.sessionMode(vmId)
+		]);
 		const user = account?.User || process.env.USERNAME;
 		const msa = account?.MicrosoftAccount || undefined;
 		const help = [
@@ -600,7 +624,7 @@ export class HyperVConnection implements ClusterConnection {
 			.join(' ');
 		return {
 			serverName: host,
-			vmConnect: { vmId, mode: this.consoleMode },
+			vmConnect: { vmId, mode },
 			defaultUsername: msa ? `MicrosoftAccount\\${msa}` : user ? `${account?.Domain || process.env.USERDOMAIN || host}\\${user}` : undefined,
 			credentialsHint: msa ? `your Microsoft account on ${host}` : `your Windows account on ${host}`,
 			signInHelp: help,
@@ -613,12 +637,26 @@ export class HyperVConnection implements ClusterConnection {
 		};
 	}
 
+	/** The session this connection opens for one machine (see `sessionMode`). */
+	private async sessionMode(vmId: string): Promise<'basic' | 'enhanced'> {
+		if (this.consoleMode !== 'auto') return this.consoleMode;
+		try {
+			const [raw] = await this.run<RawConsoleVm>(this.query, scripts.VM_CONSOLE_CIM, { id: vmId });
+			const mode = sessionMode('auto', raw?.Enhanced);
+			this.log.info(`VMConnect: ${mode} session for ${raw?.Name ?? vmId} (enhanced session state ${raw?.Enhanced ?? 'unknown'})`);
+			return mode;
+		} catch (error) {
+			this.log.warn(`Could not tell whether ${vmId} can have an enhanced session (${(error as Error).message}); opening a basic one.`);
+			return 'basic';
+		}
+	}
+
 	async openConsole(_nodeId: string, vmId: string, kind: ConsoleKind): Promise<ConsoleStream> {
 		if (kind === 'vnc') throw new ProviderError('Hyper-V has no VNC endpoint; use the RDP console.', 'unsupported');
 		assertVmId(vmId);
-		const raw = (await this.run<RawVm>(this.query, scripts.LIST_VMS_CIM)).find((v) => v.Id === vmId);
+		const [raw] = await this.run<RawConsoleVm>(this.query, scripts.VM_CONSOLE_CIM, { id: vmId });
 		if (!raw) throw new ProviderError('Virtual machine not found', 'notFound');
-		const vm = toVmInfo(raw);
+		const vm = { name: raw.Name, state: mapState(raw.State) };
 		if (kind === 'rdp') return this.openVmConnect(vm);
 		const pipe = raw.ComPort;
 		if (!pipe) {
@@ -644,7 +682,7 @@ export class HyperVConnection implements ClusterConnection {
 	}
 
 	/** Raw TCP to the local VM connection service; the core adds the pre-connection blob and TLS. */
-	private async openVmConnect(vm: VmInfo): Promise<ConsoleStream> {
+	private async openVmConnect(vm: Pick<VmInfo, 'name' | 'state'>): Promise<ConsoleStream> {
 		if (vm.state !== 'running' && vm.state !== 'paused') throw new ProviderError(`${vm.name} is not running`, 'unavailable');
 		const socket = await new Promise<net.Socket>((resolve, reject) => {
 			const s = net.connect({ host: '127.0.0.1', port: VMCONNECT_PORT });

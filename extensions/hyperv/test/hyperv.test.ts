@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { mapState, toVmInfo } from '../src/HyperVProvider';
+import { HyperVConnection, mapState, sessionMode, toVmInfo, type ConsoleMode } from '../src/HyperVProvider';
+import * as scripts from '../src/scripts';
 import { buildCommand } from '../src/PowerShellSession';
 
 describe('Hyper-V state mapping', () => {
@@ -56,5 +57,47 @@ describe('PowerShell command framing', () => {
 		expect(command.endsWith('\n')).toBe(true);
 		expect(command.split('\n')).toHaveLength(2);
 		expect(command).toContain("'<<VMM:7:OK:'");
+	});
+});
+
+describe('VMConnect session mode', () => {
+	it('opens enhanced only when the guest is ready for it, unless the setting fixes the mode', () => {
+		expect(sessionMode('auto', 2)).toBe('enhanced');
+		// 3: the host or machine does not allow it; 6: allowed, guest not ready (firmware, boot, no xrdp)
+		expect(sessionMode('auto', 3)).toBe('basic');
+		expect(sessionMode('auto', 6)).toBe('basic');
+		expect(sessionMode('auto', undefined)).toBe('basic');
+		expect(sessionMode('basic', 2)).toBe('basic');
+		expect(sessionMode('enhanced', 6)).toBe('enhanced');
+	});
+
+	/** A connection whose PowerShell answers from a table by script; no powershell.exe is started. */
+	const connection = (mode: ConsoleMode, enhanced: number | Error) => {
+		const log = { info() {}, warn() {}, error() {}, debug() {} };
+		const c = new HyperVConnection(log, mode);
+		const asked: string[] = [];
+		(c as unknown as { run: (session: unknown, script: string) => Promise<unknown[]> }).run = async (_session, script) => {
+			if (script === scripts.VM_CONSOLE_CIM) {
+				asked.push('console');
+				if (enhanced instanceof Error) throw enhanced;
+				return [{ Name: 'win11', State: 'Running', ComPort: '', Enhanced: enhanced }];
+			}
+			return [{ User: 'alex', Domain: 'PC', MicrosoftAccount: '', Passwordless: false }];
+		};
+		return { c, asked };
+	};
+	const VM = '6b1ab849-11fc-48fc-8bcd-179abb91f4ae';
+
+	it('asks Hyper-V per machine in automatic mode, and falls back to basic when it cannot tell', async () => {
+		const ready = connection('auto', 2);
+		expect((await ready.c.getRdpTarget('host', VM)).vmConnect).toEqual({ vmId: VM, mode: 'enhanced' });
+		const booting = connection('auto', 6);
+		expect((await booting.c.getRdpTarget('host', VM)).vmConnect).toEqual({ vmId: VM, mode: 'basic' });
+		const failing = connection('auto', new Error('Access denied'));
+		expect((await failing.c.getRdpTarget('host', VM)).vmConnect).toEqual({ vmId: VM, mode: 'basic' });
+		// A fixed mode needs no question.
+		const fixed = connection('enhanced', 6);
+		expect((await fixed.c.getRdpTarget('host', VM)).vmConnect).toEqual({ vmId: VM, mode: 'enhanced' });
+		expect(fixed.asked).toEqual([]);
 	});
 });
