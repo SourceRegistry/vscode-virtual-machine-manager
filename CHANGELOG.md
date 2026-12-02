@@ -1,5 +1,12 @@
 # Changelog
 
+# [0.19.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/v0.18.0...v0.19.0) (2026-12-02)
+
+
+### Features
+
+* ask for the VNC password when a display needs one the provider did not give ([cec8ad9](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/cec8ad9b5d63f4ab5bab286156b1b51f77961d73))
+
 # [0.18.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/v0.17.0...v0.18.0) (2026-11-13)
 
 
