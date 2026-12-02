@@ -1,5 +1,12 @@
 # Changelog
 
+# [1.3.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-nutanix-v1.2.0...vm-manager-nutanix-v1.3.0) (2026-12-02)
+
+
+### Features
+
+* say why a display cannot be opened (SPICE, SASL, TLS) ([da1c095](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/da1c095fd0f08adcfa18cefb977c23214b9b4b60))
+
 # [1.2.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-nutanix-v1.1.0...vm-manager-nutanix-v1.2.0) (2026-11-13)
 
 
