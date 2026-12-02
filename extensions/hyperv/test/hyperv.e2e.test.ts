@@ -212,6 +212,7 @@ describe.skipIf(!enabled)('Hyper-V provider end to end', () => {
 		expect(rdp.stream).toBeInstanceOf(net.Socket);
 
 		const target = await connection.getRdpTarget!(NODE, vmId);
+		// Automatic mode: this guest has no OS, so it is never ready for an enhanced session.
 		expect(target).toMatchObject({ serverName: os.hostname(), vmConnect: { vmId, mode: 'basic' } });
 		expect(target.defaultUsername).toBeTruthy();
 
