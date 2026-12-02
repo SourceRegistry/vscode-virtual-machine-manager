@@ -17,17 +17,42 @@ export function hasDisplay(config: object): boolean {
 
 /**
  * Consoles to offer for a guest. The resources endpoint says whether it is a container (a terminal
- * only); a QEMU VM gets its display, and the serial terminal only when it has no display and a serial
- * socket device really exists (otherwise there is nothing to connect to). `config` undefined = unknown.
+ * only). A QEMU VM gets its display when it has one, and the serial terminal whenever a serial socket
+ * device exists (without one there is nothing to connect to). `config` undefined = unknown.
  */
 export function proxmoxConsoles(container: boolean, config: object | undefined): ConsoleKind[] {
 	if (container) return ['serial'];
-	if (!config || hasDisplay(config)) return ['vnc'];
-	return serialDevice(config) ? ['serial'] : [];
+	if (!config) return ['vnc'];
+	return [...(hasDisplay(config) ? ['vnc' as const] : []), ...(serialDevice(config) ? ['serial' as const] : [])];
 }
 
-export function serialDevice(config: object): 'serial0' | 'serial1' | 'serial2' | 'serial3' | undefined {
-	return (['serial0', 'serial1', 'serial2', 'serial3'] as const).find((key) => (config as Record<string, unknown>)[key] === 'socket');
+const SERIAL_PORTS = ['serial0', 'serial1', 'serial2', 'serial3'] as const;
+
+/**
+ * The serial port the terminal attaches to, as Proxmox picks it: the one `vga: serialN` names when it
+ * is a socket, else the first socket port. Undefined without a socket port.
+ */
+export function serialDevice(config: object): typeof SERIAL_PORTS[number] | undefined {
+	const values = config as Record<string, unknown>;
+	const named = String(values.vga ?? '').split(',')[0]!.trim();
+	const isSocket = (key: string) => values[key] === 'socket';
+	return SERIAL_PORTS.find((key) => key === named && isSocket(key)) ?? SERIAL_PORTS.find(isSocket);
+}
+
+/**
+ * termproxy closed a token's terminal before it opened. Proxmox verifies token-owned terminal tickets
+ * only since qemu-server 9.1.7 / pve-container 6.1.3 (termproxy `--vncticket-endpoint`); older nodes
+ * check the ticket as a password, which a token never passes.
+ */
+export const TOKEN_TERMINAL_REFUSED = 'Proxmox refused the terminal for this API token. Check its VM.Console permission (with privilege separation, on the token too). Terminals with an API token need qemu-server 9.1.7 / pve-container 6.1.3 or newer on the node; on older Proxmox VE, sign in with a user name and password instead.';
+
+/** Why a VM offers no console at all, for the dashboard. Undefined when it has one (or for a container). */
+export function noConsoleNote(container: boolean, config: object | undefined): string | undefined {
+	if (container || !config || proxmoxConsoles(false, config).length) return undefined;
+	const vga = String((config as Record<string, unknown>).vga ?? '').split(',')[0]!.trim();
+	return vga === 'none'
+		? 'No display (vga: none) and no serial socket port: add a serial port in Proxmox Hardware for a terminal.'
+		: `The display is ${vga}, but there is no serial socket port: add ${vga} as a serial port (socket) in Proxmox Hardware.`;
 }
 
 /** MAC addresses from `net0..netN` (`virtio=BC:24:..,bridge=..` for a VM, `hwaddr=..` for a container). */
@@ -237,11 +262,13 @@ export class ProxmoxConnection implements ClusterConnection {
 		for (const guest of containers) this.containers.add(`${node}/${guest.vmid}`);
 		return Promise.all([...vms.map((v) => ({ ...v, container: false })), ...containers.map((v) => ({ ...v, container: true }))]
 			.map(async (v): Promise<VmInfo> => {
-				const config = v.container ? undefined : await api.qemu.vmid(v.vmid).config.get().then((c) => c as object, () => undefined);
+				// A running VM's consoles are those it runs with, not pending changes that apply at its next start.
+				const config = v.container ? undefined : await api.qemu.vmid(v.vmid).config.get(v.status === 'running' ? { $query: { current: 1 } } : undefined).then((c) => c as object, () => undefined);
+				const note = v.container ? undefined : noConsoleNote(false, config);
 				const guestConfig = v.container ? await api.lxc.id(v.vmid).config.get().then((c) => c as object, () => undefined) : config;
 				const macs = macAddresses(guestConfig);
 				const addresses = v.status === 'running' ? allAddresses(await this.guestAddresses(node, String(v.vmid), v.container, guestConfig)) : [];
-				return ({ id: String(v.vmid), displayId: String(v.vmid), ...(macs.length ? { macAddresses: macs } : {}), ...(addresses.length ? { ipAddresses: addresses } : {}), name: v.name || `Guest ${v.vmid}`, state: v.status === 'running' ? 'running' : v.status === 'stopped' ? 'stopped' : 'unknown', guestKind: v.container ? 'container' : 'vm', ...(v.template ? { template: true } : {}), cpus: v.cpus, memoryMB: v.maxmem === undefined ? undefined : v.maxmem / 1048576, uptimeSeconds: v.uptime, consoles: proxmoxConsoles(v.container, config), ...(v.container ? { description: 'LXC container' } : {}) });
+				return ({ id: String(v.vmid), displayId: String(v.vmid), ...(macs.length ? { macAddresses: macs } : {}), ...(addresses.length ? { ipAddresses: addresses } : {}), name: v.name || `Guest ${v.vmid}`, state: v.status === 'running' ? 'running' : v.status === 'stopped' ? 'stopped' : 'unknown', guestKind: v.container ? 'container' : 'vm', ...(v.template ? { template: true } : {}), cpus: v.cpus, memoryMB: v.maxmem === undefined ? undefined : v.maxmem / 1048576, uptimeSeconds: v.uptime, consoles: proxmoxConsoles(v.container, config), ...(note ? { displayNote: note } : {}), ...(v.container ? { description: 'LXC container' } : {}) });
 			}));
 	}
 	async getVmDetails(node: string, id: string): Promise<VmDetails> {
@@ -382,7 +409,7 @@ export class ProxmoxConnection implements ClusterConnection {
 		if (container && kind === 'vnc') throw new ProviderError('Use Terminal for LXC containers.', 'unsupported');
 		let serial: ReturnType<typeof serialDevice>;
 		if (kind === 'serial' && !container) {
-			const config = await this.vm(node, id).config.get();
+			const config = await this.vm(node, id).config.get({ $query: { current: 1 } });
 			serial = serialDevice(config);
 			if (!serial) throw new ProviderError('This VM needs a serial socket device. Add a serial port in Proxmox Hardware and configure the guest OS to use its serial console.', 'unsupported');
 		}
@@ -401,7 +428,7 @@ export class ProxmoxConnection implements ClusterConnection {
 				const finish = (error?: Error) => { clearTimeout(timer); session.removeListener('ready', ready); session.removeListener('error', failed); session.removeListener('close', closed); error ? reject(error) : resolve(); };
 				const ready = () => finish();
 				const failed = (error: Error) => { finish(error); console.dispose(); };
-				const closed = () => finish(new ProviderError('Proxmox closed the console connection. Check VM.Console permission and guest console configuration.'));
+				const closed = () => finish(new ProviderError(terminal && client.tokenAuthorizationHeader() ? TOKEN_TERMINAL_REFUSED : 'Proxmox closed the console connection. Check VM.Console permission and guest console configuration.', 'permission'));
 				session.once('ready', ready); session.once('error', failed); session.once('close', closed);
 				if (terminal) void terminal.start().catch(failed);
 			});
@@ -417,7 +444,7 @@ export class ProxmoxConnection implements ClusterConnection {
 	async openExternal(node: string, id: string): Promise<void> {
 		this.vm(node, id);
 		const container = this.isContainer(node, id);
-		const display = container ? false : await this.vm(node, id).config.get().then((config) => hasDisplay(config as object), () => true);
+		const display = container ? false : await this.vm(node, id).config.get({ $query: { current: 1 } }).then((config) => hasDisplay(config as object), () => true);
 		await this.openUrl(consoleUrl(this.baseUrl, node, id, container, display));
 	}
 	dispose(): void { this.abort.abort(); for (const console of this.consoles) console.dispose(); this.consoles.clear(); this.client.events.stopListening(); this.cleanup(); }

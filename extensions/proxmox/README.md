@@ -20,7 +20,8 @@ Supported:
 - Edit name, CPU cores, memory, description and start-at-boot settings.
 - Start, shut down, reboot, force stop and reset, with task completion checks.
 - View CPU, memory, disk throughput, network throughput, reported storage usage and uptime in the VM dashboard. Samples combine per-guest status with a shared, briefly cached cluster resource snapshot. IOPS and disk latency are shown only when a provider supplies those counters.
-- Open graphical VNC and serial terminal consoles inside VS Code. Consoles use the configured credentials (API token or session), which need effective VM.Console permission. Some older Proxmox versions reject tokens on console endpoints; the extension reports that rejection without prompting for a separate password. Serial terminals require a `serial0: socket` device and a guest OS configured for serial console output.
+- Open graphical VNC and serial terminal consoles inside VS Code. Consoles use the configured credentials (API token or session), which need effective VM.Console permission. Serial terminals with an API token need qemu-server 9.1.7 / pve-container 6.1.3 or newer on the node (older Proxmox VE refuses a token there; sign in with a user name and password instead). The extension reports that rejection without prompting for a separate password.
+- A VM's serial terminal is offered whenever it has a serial socket port (`serialN: socket`), next to its display. It attaches to the port `vga: serialN` names, else the first socket port; the guest OS must send its console output there. A running VM's consoles follow the configuration it runs with, not pending changes. A VM with neither a display nor a socket port says so on its dashboard.
 - Open the VM in the Proxmox web UI (browser sign-in required).
 - Delete VMs and their owned disks. Disk-preserving deletion is rejected.
 
