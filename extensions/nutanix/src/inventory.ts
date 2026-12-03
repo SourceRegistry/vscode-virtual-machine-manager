@@ -134,13 +134,31 @@ export function vmCpus(resources: VmResources | undefined): number | undefined {
 	return resources.num_sockets * (resources.num_vcpus_per_socket ?? 1);
 }
 
+/** What decides a VM's consoles: what it runs with, else (not reported yet) what was asked for. */
+export function vmResources(vm: VmEntity): VmResources | undefined {
+	return vm.status?.resources ?? vm.spec?.resources;
+}
+
 /** The consoles Prism can proxy: the VGA display, unless it was turned off for the VM. */
 export function vmConsoles(resources: VmResources | undefined): ConsoleKind[] {
 	return resources?.vga_console_enabled === false ? [] : ['vnc'];
 }
 
+/**
+ * Why a VM has no console, for its dashboard. Prism proxies only the VGA display: a serial port is
+ * reached from the AHV host, never through Prism.
+ */
+export function vmConsoleNote(resources: VmResources | undefined): string | undefined {
+	if (vmConsoles(resources).length) return undefined;
+	const serial = resources?.serial_port_list?.length
+		? ' Its serial ports are only reachable from the AHV host, not through Prism.'
+		: '';
+	return `The VGA console is turned off for this VM: turn it on in Prism (Update VM, VGA Console).${serial}`;
+}
+
 export function vmInfo(vm: VmEntity): VmInfo {
-	const resources = vm.status?.resources ?? vm.spec?.resources;
+	const resources = vmResources(vm);
+	const note = vmConsoleNote(resources);
 	const macs = (resources?.nic_list ?? []).map((n) => n.mac_address?.toUpperCase()).filter((m): m is string => !!m);
 	const addresses = vmAddresses(resources);
 	const description = vm.status?.description ?? vm.spec?.description;
@@ -154,7 +172,8 @@ export function vmInfo(vm: VmEntity): VmInfo {
 		...(macs.length ? { macAddresses: macs } : {}),
 		...(description ? { description } : {}),
 		...(resources?.guest_tools?.nutanix_guest_tools?.guest_os_version ? { os: resources.guest_tools.nutanix_guest_tools.guest_os_version } : {}),
-		consoles: vmConsoles(resources)
+		consoles: vmConsoles(resources),
+		...(note ? { displayNote: note } : {})
 	};
 }
 

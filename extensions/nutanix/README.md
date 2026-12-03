@@ -20,12 +20,14 @@ Supported:
 - CPU and memory usage in the VM dashboard (from Prism's `groups` statistics; guest memory where Prism has it, otherwise host memory).
 - Recovery points as snapshots: create (crash consistent), list, revert (with the VM powered off) and delete.
 - Clone a VM under a new name.
-- The VM's display console inside VS Code, through Prism's VNC proxy, and opening Prism in the browser.
+- The VM's display console inside VS Code, through Prism's VNC proxy, and opening Prism in the browser. A VM whose VGA
+  console is turned off says so on its dashboard. Serial ports are listed with the hardware but cannot be opened:
+  Prism does not proxy them (they are reached from the AHV host).
 - Delete VMs with their disks. Disk-preserving deletion is rejected.
 
 The signed-in user needs the Prism roles for the operations you use: viewing VMs, clusters, hosts, subnets and images; VM power, create, update, delete and clone; recovery points; and VM console access.
 
-**Status:** the provider is covered by unit tests against a fake Prism API (inventory, create, edit, power, recovery points, clones, statistics, sign-in) and a local websocket server (console). It has not been run against a live Prism Central yet; `test/live.e2e.test.ts` is an opt-in, read-only check against one (see the comment at its top). Whether Prism Central accepts API keys on the v3 API is part of what that check has to show. The console uses the same VNC proxy as the Prism web console, which Nutanix does not document as a public API: treat it as experimental and report what you find.
+**Status:** the provider is covered by unit tests against a fake Prism API (inventory, create, edit, power, recovery points, clones, statistics, sign-in) and a local websocket server (console). It has not been run against a live Prism Central yet; `test/live.e2e.test.ts` is an opt-in, read-only check against one (see the comment at its top). It also opens the console of one running VM and prints the VNC proxy's greeting and the sign-in types it offers, then closes before anything reaches the VM. Whether Prism Central accepts API keys on the v3 API is part of what that check has to show. The console uses the same VNC proxy as the Prism web console, which Nutanix does not document as a public API: treat it as experimental and report what you find.
 
 Not included: VM templates (Prism Central v4 API), migration, disk and NIC editing, CD-ROM media changes after creation, image upload, and categories and projects.
 
