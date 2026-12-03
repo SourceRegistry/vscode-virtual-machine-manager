@@ -1,5 +1,12 @@
 # Changelog
 
+# [1.4.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-nutanix-v1.3.0...vm-manager-nutanix-v1.4.0) (2026-12-03)
+
+
+### Features
+
+* **nutanix:** say why a VM has no console, check the console proxy against a live Prism ([ad9aa7d](https://github.com/SourceRegistry/vscode-virtual-machine-manager/commit/ad9aa7df5dfcb9850f6737a0c9f6b51f2707d6d6))
+
 # [1.3.0](https://github.com/SourceRegistry/vscode-virtual-machine-manager/compare/vm-manager-nutanix-v1.2.0...vm-manager-nutanix-v1.3.0) (2026-12-02)
 
 
