@@ -29,6 +29,9 @@ export default {
 		// An asset `path` is a glob and is not templated (only `name` and `label` are), so a `${nextRelease.version}`
 		// in it never matched and no VSIX was attached. `[0-9]*` keeps core (`vm-manager-`) from matching the
 		// providers (`vm-manager-qemu-`); `out/` is ignored by git, so in CI it holds only this run's packages.
-		['@semantic-release/github', { assets: [{ path: `out/${pkg.name}-[0-9]*.vsix` }] }]
+		// No "released in" comments, labels or failure issues: the plugin would address every PR merged since this
+		// package's last tag, including ones for other packages (the scoped plugin above only filters the analysis
+		// and the notes). A failed release shows in the Actions run.
+		['@semantic-release/github', { assets: [{ path: `out/${pkg.name}-[0-9]*.vsix` }], successComment: false, releasedLabels: false, failComment: false, failTitle: false }]
 	]
 };
